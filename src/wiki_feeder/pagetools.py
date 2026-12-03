@@ -50,7 +50,9 @@ _PERSONAL_RULES = [_WIKILINK, (re.compile(r"^## .*[：（）「」《》 .(),⁺
 DRIVE_KIND = N_("來源路徑帶磁碟前綴")
 _CROSS = re.compile(r"^\s*[-*+]\s+\[([^]]+)\]\(\.\./([^)]+)\.md\)")
 _UNTYPED = re.compile(r"^\s*[-*+]\s+\[[^]]+\]\((?!https?://)[^)]+\.md\) — (?!基礎|進階|對比|對立)")
-_INDEX_LINE = re.compile(r"^- \[[^]]+\]\([^)]+\.md\) — (.*)$")
+# 「★ 」:個人 WIKI 多來源的頁列表行首加星號(它的 CLAUDE.md);漏了的話帶星號的行不印字數、也不查 400 字上限
+# (2026-11-27 攝入回報「check-pages 不會印副本 index 的摘要字數」)
+_INDEX_LINE = re.compile(r"^- (?:★ )?\[[^]]+\]\([^)]+\.md\) — (.*)$")
 INDEX_SUMMARY_MAX = 400
 _GROUP_README = re.compile(r"Wiki_Pages/[^/]+/README\.md")
 

@@ -361,3 +361,11 @@ def test_check_pages_on_index_prints_exact_lengths_of_changed_summaries(cfg, rep
     capsys.readouterr()
     assert main(["check-pages", str(stage / "Wiki_Pages" / "index.md")], c) == 0
     assert capsys.readouterr().out.splitlines()[1].startswith("WIKI 副本 Wiki_Pages/index.md:第 2 行 摘要 ")
+
+    # 個人 WIKI 多來源的頁行首加「★ 」:2026-11-27 攝入回報副本 index 的摘要字數沒印出來
+    star = "- ★ [星頁](群組/星頁.md) — 整合手冊 2026：" + "星" * 120
+    (stage / "Wiki_Pages" / "index.md").write_text(f"{old}\n{star}\n", encoding="utf-8")
+    assert main(["check-pages", str(stage / "Wiki_Pages" / "index.md")], c) == 0
+    assert capsys.readouterr().out.splitlines()[1] == (
+        f"WIKI 副本 Wiki_Pages/index.md:第 2 行 摘要 {len(star.split(' — ', 1)[1])} 字:{star[:40]}")
+    assert scan_text("- ★ [星頁](群組/星頁.md) — " + "星" * 401, "Wiki_Pages/index.md", personal=True)

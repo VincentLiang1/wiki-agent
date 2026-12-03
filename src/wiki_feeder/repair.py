@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import permprobe
+from . import claude_fda, permprobe
 from .collect import last_net_down, mark_net_down, run_lock
 from .config import Config
 from .ingest import (_API_DOWN, PERMPROBE_HOLD, SETTING_SOURCES, SETTINGS_DENY, STOP_LEFTOVER, IngestError,
@@ -157,6 +157,10 @@ class Deps:
     sync: Callable[[Config], tuple[bool, str]] | None = None       # 修理的 clone 裝好套件(uv sync);None = 不裝(測試)
     claude_version: Callable[[Config], str] | None = None          # `claude --version`;None = 不做換版實測(測試)
     permprobe: Callable[[Config], Any] | None = None               # 跑一次換版實測(permprobe.run,花錢);None = 不做
+    claude_path: Callable[[Config], str] | None = None             # claude 實際的執行檔;None = 不看升版後的權限(測試、非 Mac)
+    fda_value: Callable[[str], int | None] | None = None           # 它在「完整磁碟取用權限」清單裡的開關(claude_fda.fda_value)
+    fda_warm: Callable[[Config, str], str] | None = None           # 讓它進清單(claude_fda.warm,叫一次 haiku)
+    open_pane: Callable[[], None] | None = None                    # 在 Mac 畫面上打開那一頁設定
     now: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
     extra: dict = field(default_factory=dict)
@@ -282,7 +286,9 @@ def _open_finder(path: Path) -> str:
 def default_deps() -> Deps:
     from .watchdog import agents_not_loaded
     mac_only: dict[str, Any] = ({"brctl_status": brctl_status, "bird_running": bird_running, "net_id": net_id,
-                                 "fp_evaluate": _fp_evaluate, "open_finder": _open_finder}
+                                 "fp_evaluate": _fp_evaluate, "open_finder": _open_finder,
+                                 "claude_path": claude_fda.claude_path, "fda_value": claude_fda.fda_value,
+                                 "fda_warm": claude_fda.warm, "open_pane": claude_fda.open_pane}
                                 if sys.platform == "darwin" else {})
     return Deps(online=_online, deploy=_deploy, resume=_resume, mail=_mail, agents_check=agents_not_loaded,
                 icloud_synced=icloud_synced, restart_bird=_restart_bird, vp_kick=_vp_kick, vp_download=_vp_download,
@@ -335,6 +341,59 @@ def _check_permprobe(cfg: Config, deps: Deps, now: float) -> str:
                        f"(它沒照指示試每一項、失敗的原因不是權限,或假庫的設定沒載入),這一版不再自動試:"
                        f"\n\n{PERMPROBE_RUNNING}\n\n{report}\n\n{PERMPROBE_NOTE}")
     return act
+
+
+FDA_SUBJECT = "Claude Code 升版了,請打開新版的完整磁碟取用權限"
+
+
+def _check_claude_fda(cfg: Config, deps: Deps, now: float) -> str:
+    """Claude Code 升版後的完整磁碟取用權限(使用者 2026-11-28,§7.7):新路徑沒打開 → 讓它進清單、
+    在 Mac 畫面上打開設定頁(各一次)、每天寄一封 🛑;打開了寄一封 ✅。只管 claude 這一個程式。"""
+    if not cfg.claude_fda or deps.claude_path is None or deps.fda_value is None or deps.fda_warm is None:
+        return ""
+    path = deps.claude_path(cfg)
+    if not path:
+        return ""
+    state = claude_fda.load(cfg)
+    e = state.get(path) or {}
+    v = deps.fda_value(path)
+    if v == claude_fda.GRANTED:
+        if e and not e.get("ok"):
+            try:
+                deps.mail(cfg, f"✅ wiki-feeder｜新版 Claude Code 的完整磁碟取用權限打開了({Path(path).parent.name})",
+                          f"看到了,{path} 已經打開。下次 Claude Code 升版,看門狗會再寄信提醒。")
+            except Exception as ex:  # noqa: BLE001 —— 寄不出去下一輪再寄(不記成已寄)
+                log.error("權限打開的通知寄不出去:%s", ex)
+                return "granted"
+            e["ok"] = now
+            state[path] = e
+            claude_fda.save(cfg, state)
+        return "granted"
+    if e.get("ok"):
+        e = {}   # 打開過又被關掉:當成新的一次
+    if v is None and int(e.get("warms", 0)) < claude_fda.MAX_WARMS \
+            and now - float(e.get("warmed", 0)) >= claude_fda.WARM_GAP:
+        try:
+            note = deps.fda_warm(cfg, path)
+        except Exception as ex:  # noqa: BLE001 —— 試不成照樣記次數(有間隔、有上限),信裡改教手動加
+            note = f"{type(ex).__name__}: {ex}"
+        e.update(warms=int(e.get("warms", 0)) + 1, warmed=now)
+        log.info("讓新版 claude 進完整磁碟取用權限的清單(%s):%s", path, note)
+        v = deps.fda_value(path)
+        if v == claude_fda.GRANTED:
+            state[path] = e
+            claude_fda.save(cfg, state)
+            return "granted"
+    if not e.get("pane") and deps.open_pane is not None:
+        try:
+            deps.open_pane()
+        except Exception:  # noqa: BLE001 —— 打不開設定頁信裡照樣寫怎麼走
+            log.exception("打開完整磁碟取用權限的設定頁失敗")
+        e["pane"] = now
+    state[path] = e
+    claude_fda.save(cfg, state)
+    _escalate(cfg, deps, now, f"claude-fda:{path}", FDA_SUBJECT, claude_fda.mail_body(path, listed=v is not None))
+    return "waiting"
 
 
 def _escalate_once(cfg: Config, deps: Deps, now: float, key: str, subject: str, body: str) -> None:
@@ -822,6 +881,10 @@ def _tick(cfg: Config, deps: Deps) -> str:
                 _check_permprobe(cfg, deps, deps.now())
             except Exception:  # noqa: BLE001 —— 實測出錯不可擋住看門狗;只記 log
                 log.exception("換版實測出錯")
+            try:
+                _check_claude_fda(cfg, deps, deps.now())
+            except Exception:  # noqa: BLE001 —— 讀不到權限資料庫之類:不可擋住看門狗;只記 log
+                log.exception("查新版 Claude Code 的完整磁碟取用權限出錯")
 
 
 def _round(cfg: Config, deps: Deps, now: float) -> str:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import subprocess
 import tempfile
+from decimal import Decimal
 from pathlib import Path
 
 from .i18n import L
@@ -190,3 +191,176 @@ def dump(path: Path) -> str:
         return L("不支援 {suffix}(只支援 {supported})", suffix=path.suffix,
                  supported=L("、").join(sorted([*DUMPERS, *LEGACY])))
     return "\n".join([head, *fn(path)])
+
+
+SHEET_SUFFIXES = (".xlsx", ".xlsm", ".xls")
+SHEET_PREVIEW_ROWS = 6     # 不給欄號時每張工作表印前幾個有內容的列
+SHEET_PREVIEW_CELLS = 60
+SHEET_MAX_KEYS = 200       # 分組後超過這麼多列(或 SHEET_MAX_COLS 欄):多半選錯欄,不印一大片
+SHEET_MAX_COLS = 30
+
+
+def _amount(v: object) -> Decimal | None:
+    """儲存格 → 數值;文字格只收整格就是一個數字的(跟 table-sums 同一套規則),百分比不收。"""
+    from .pagetools import _number
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        d = Decimal(repr(round(v, 9)) if isinstance(v, float) else v)   # 0.1+0.2 這種尾數不帶進加總
+        return d if d.is_finite() else None
+    n = _number(v) if isinstance(v, str) else None
+    return n[0] if n and not n[1] else None
+
+
+def _plain(d: Decimal) -> str:
+    s = f"{d:,f}"
+    return s.rstrip("0").rstrip(".") if "." in s else s
+
+
+def sheet_sums(sources: list[Path], src: str, sheet: str | None = None, rows: str | None = None,
+               cols: str | None = None, value: str | None = None, start: int = 1) -> str:
+    """Excel 明細依一個或兩個欄位分組加總(sheet-sums):攝入要從幾百筆明細編「專案 × 用途」這種交叉表時用。
+    2026-11-30 工時報告 345 筆明細,攝入不能跑 python、那張表就沒編。只讀原件樹與轉寫快取裡的檔,不收算式與條件。
+    欄位只用欄號(A、B…):表頭常常是空的(那份的專案、用途兩欄都沒有表頭)。不給欄號就列出工作表與前幾列,讓人找欄號。
+    ⚠️ 沒算進去的一定要印出來(分組欄空白、不是數字、公式沒有存下結果):默默丟掉的話,加總少了也看不出來。"""
+    p = Path(src).resolve()
+    if not any(p.is_relative_to(s.resolve()) for s in sources) or not p.is_file():
+        raise OfficeDumpError(L("{path} 不是原件樹或轉寫快取裡的檔", path=src))
+    if p.suffix.lower() not in SHEET_SUFFIXES:
+        raise OfficeDumpError(L("不支援 {suffix}(只支援 {supported})", suffix=p.suffix,
+                                supported=L("、").join(SHEET_SUFFIXES)))
+    if p.suffix.lower() in LEGACY:
+        with tempfile.TemporaryDirectory(prefix="wiki-feeder-office-", ignore_cleanup_errors=True) as tmp:
+            return _sheet_sums(upgrade(p, Path(tmp)), sheet, rows, cols, value, start)
+    return _sheet_sums(p, sheet, rows, cols, value, start)
+
+
+def _sheet_sums(path: Path, sheet: str | None, rows: str | None, cols: str | None, value: str | None,
+                start: int) -> str:
+    import io
+    import warnings
+    from zipfile import BadZipFile
+
+    import openpyxl
+    from openpyxl.utils import column_index_from_string
+    from openpyxl.utils.exceptions import InvalidFileException
+
+    warnings.filterwarnings("ignore", module="openpyxl")
+    data = path.read_bytes()
+    try:
+        # 從記憶體讀:不按著檔(Windows 上舊版格式轉出的暫存檔才刪得掉)
+        values = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+        formulas = openpyxl.load_workbook(io.BytesIO(data), data_only=False)
+    except (OSError, ValueError, KeyError, BadZipFile, InvalidFileException) as e:
+        raise OfficeDumpError(L("{name} 讀不成 Excel:{e}", name=path.name, e=e)) from e
+    sheets = values.worksheets
+    listing = L("、").join(f"{i} {ws.title}" for i, ws in enumerate(sheets, 1))
+    if sheet is not None:
+        # 轉寫是繁化過的,照它打的工作表名對不上簡體原檔:可以用第幾張
+        hit = ([sheets[int(sheet) - 1]] if sheet.isdecimal() and 1 <= int(sheet) <= len(sheets)
+               else [ws for ws in sheets if ws.title == sheet] or [ws for ws in sheets if sheet in ws.title])
+        if len(hit) != 1:
+            raise OfficeDumpError(L("「{sheet}」對不到剛好一張工作表,改用第幾張:{listing}", sheet=sheet, listing=listing))
+        sheets = hit
+    if rows is None and cols is None and value is None:
+        out = [L("工作表:{listing}", listing=listing)]
+        for ws in sheets:
+            out.append(L("## 工作表:{title}({rows} 列 × {cols} 欄)", title=ws.title, rows=ws.max_row, cols=ws.max_column))
+            shown = 0
+            for row in ws.iter_rows():
+                cells = [f"{c.coordinate}: {str(c.value)[:40]!r}" for c in row if c.value is not None]
+                if cells:
+                    out.append("  " + "|".join(cells[:SHEET_PREVIEW_CELLS])
+                               + (" …" if len(cells) > SHEET_PREVIEW_CELLS else ""))
+                    shown += 1
+                if shown >= SHEET_PREVIEW_ROWS:
+                    break
+        return "\n".join(out)
+    if rows is None or value is None:
+        raise OfficeDumpError(L("要給 --rows(分組的欄)與 --value(加總的欄);都不給就列出工作表與前幾列"))
+    if len(sheets) != 1:
+        raise OfficeDumpError(L("有好幾張工作表,用 --sheet 指定一張:{listing}", listing=listing))
+    ws, fws = sheets[0], formulas[sheets[0].title]
+
+    def col(letter: str) -> int:
+        try:
+            n = column_index_from_string(letter.strip().upper())
+        except ValueError:
+            n = 0
+        if not 1 <= n <= ws.max_column:
+            raise OfficeDumpError(L("「{col}」不是這張工作表的欄號(A、B…)", col=letter))
+        return n
+
+    r_col, v_col = col(rows), col(value)
+    c_col = col(cols) if cols is not None else None
+    # 合併儲存格只有左上角有值:分組欄要當成整塊都是那個值
+    merged = {(r, c): (m.min_row, m.min_col) for m in ws.merged_cells.ranges
+              for c in (r_col, c_col) if c is not None and m.min_col <= c <= m.max_col
+              for r in range(m.min_row, m.max_row + 1)}
+
+    def key(r: int, c: int) -> str:
+        v = ws.cell(*merged.get((r, c), (r, c))).value
+        return "" if v is None else " ".join(str(v).split())
+
+    table: dict[str, dict[str, Decimal]] = {}
+    col_keys: list[str] = []
+    used = 0
+    blank: list[tuple[int, Decimal]] = []
+    bad: list[str] = []
+    uncached: list[str] = []
+    for r in range(max(start, 1), ws.max_row + 1):
+        cell = ws.cell(r, v_col)
+        if cell.value is None:
+            f = fws.cell(r, v_col).value
+            if isinstance(f, str) and f.startswith("="):
+                uncached.append(cell.coordinate)
+            continue
+        amount = _amount(cell.value)
+        if amount is None:
+            bad.append(f"{cell.coordinate} {str(cell.value)[:20]!r}")
+            continue
+        rk, ck = key(r, r_col), key(r, c_col) if c_col is not None else ""
+        if not rk or (c_col is not None and not ck):
+            blank.append((r, amount))
+            continue
+        used += 1
+        if ck not in col_keys:
+            col_keys.append(ck)
+        line = table.setdefault(rk, {})
+        line[ck] = line.get(ck, Decimal(0)) + amount
+    if len(table) > SHEET_MAX_KEYS or len(col_keys) > SHEET_MAX_COLS:
+        raise OfficeDumpError(L("分出 {rows} 列 × {cols} 欄,太多了,是不是選錯欄?", rows=len(table), cols=len(col_keys)))
+    total = sum((v for line in table.values() for v in line.values()), Decimal(0))
+    out = [L("工作表 {title},從第 {start} 列起:{n} 筆算進去,總計 {total}", title=ws.title, start=max(start, 1), n=used,
+             total=_plain(total))]
+
+    def esc(text: str) -> str:
+        return text.replace("|", "\\|")
+
+    def md(cells: list[str]) -> str:
+        return "| " + " | ".join(cells) + " |"
+
+    if table:
+        both = c_col is not None
+        out.append(md([rows.strip().upper(), *([esc(k) for k in col_keys] if both else []), L("合計")]))
+        out.append("|---|" + "---:|" * ((len(col_keys) if both else 0) + 1))
+        for rk, line in table.items():
+            out.append(md([esc(rk), *([_plain(line.get(k, Decimal(0))) for k in col_keys] if both else []),
+                           _plain(sum(line.values(), Decimal(0)))]))
+        out.append(md([L("合計"), *([_plain(sum((x.get(k, Decimal(0)) for x in table.values()), Decimal(0)))
+                                  for k in col_keys] if both else []), _plain(total)]))
+    if blank:
+        out.append(L("⚠️ 分組欄空白、沒算進去的有 {n} 列,共 {sum}(原件的合計列多半在這裡,可以拿來比對):{rows}", n=len(blank),
+                     sum=_plain(sum((a for _, a in blank), Decimal(0))),
+                     rows=L("、").join(L("第 {r} 列 {amount}", r=r, amount=_plain(a)) for r, a in blank[:10])
+                     + (" …" if len(blank) > 10 else "")))
+    if bad:
+        out.append(L("⚠️ 加總欄不是數字、沒算進去的有 {n} 格:{cells}", n=len(bad),
+                     cells=L("、").join(bad[:10]) + (" …" if len(bad) > 10 else "")))
+    if uncached:
+        out.append(L("⚠️ 公式沒有存下計算結果、沒算進去的有 {n} 格:{cells}——這份加總不完整", n=len(uncached),
+                     cells=L("、").join(uncached[:10]) + (" …" if len(uncached) > 10 else "")))
+    odd = [k for k in (*table, *col_keys) if any(w in k.lower() for w in ("合計", "合计", "總計", "总计", "小計", "小计", "total"))]
+    if odd:
+        out.append(L("⚠️ 分組裡有像合計列的名稱({names}):可能重複加總", names=L("、").join(odd)))
+    return "\n".join(out)

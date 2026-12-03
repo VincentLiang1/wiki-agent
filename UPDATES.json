@@ -1,5 +1,13 @@
 [
  {
+  "source": "0d5f6a3",
+  "date": "2026-12-03",
+  "needs_human": false,
+  "zh-Hant": "- 新增:原件是 Excel 明細(例如幾百筆工時、費用)時,攝入可以依一兩個欄位分組加總、編出交叉表,不再因為筆數太多就略過\n- 改善:攝入前先告訴 Claude 原件資料夾裡有沒有內容完全相同的檔;有的話照樣攝入,並在摘要信問你要不要只留一份\n- 修正:郵件附件是舊版 Office 檔(.doc、.xls、.ppt)時,攝入也知道可以回原檔核對(這台要裝 LibreOffice)\n- 內部調整:作者自己那台的看門狗多了 Claude Code 升版後的權限提醒,你的電腦沒有變化\n- 不必做任何事",
+  "zh-Hans": "- 新增:原件是 Excel 明细(例如几百条工时、费用)时,摄入可以按一两个列分组求和、编出交叉表,不再因为条数太多就略过\n- 改善:摄入前先告诉 Claude 原件文件夹里有没有内容完全相同的文件;有的话照样摄入,并在摘要邮件问你要不要只留一份\n- 修正:邮件附件是旧版 Office 文件(.doc、.xls、.ppt)时,摄入也知道可以回原文件核对(这台要装 LibreOffice)\n- 内部调整:作者自己那台的看门狗多了 Claude Code 升级后的权限提醒,你的电脑没有变化\n- 不必做任何事",
+  "en": "- New: when an original is a detailed Excel sheet (e.g. hundreds of timesheet or expense rows), ingest can group and sum it by one or two columns and build a cross table, instead of skipping it because there are too many rows\n- Improved: before ingesting, Claude is told whether your originals folder already has a file with exactly the same content; if so it is still ingested, and the summary mail asks whether to keep only one copy\n- Fix: when a mail attachment is an old Office file (.doc, .xls, .ppt), ingest now knows it can check against the original file (LibreOffice must be installed on this computer)\n- Internal change: the watchdog on the author's own machine now gives a permission reminder after Claude Code updates; nothing changes on your computer\n- Nothing to do"
+ },
+ {
   "source": "9d989d3",
   "date": "2026-11-23",
   "needs_human": false,

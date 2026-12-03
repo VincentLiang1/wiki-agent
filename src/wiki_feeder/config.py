@@ -188,6 +188,9 @@ class Config:
     # Claude Code 換版時看門狗自動跑攝入權限實測(permprobe,§6.6;使用者 2026-11-23)。會花錢(一次約 US$0.01),
     # 只在使用者本人的設定(owner_mac.py)打開,朋友的預設關
     permprobe: bool = False
+    # Claude Code 升版後看門狗提醒打開新版的完整磁碟取用權限(claude_fda,§7.7;使用者 2026-11-28)。
+    # 綁使用者自己的 Mac(Homebrew 裝的 claude、launchd、系統 TCC 資料庫),朋友的預設關
+    claude_fda: bool = False
     collect_hung_after: float = 1800    # 一個收件匣做超過這麼久算卡住(第一次 clone FUTURES 上限 1800 秒)
     # CPU／記憶體被佔著不放:連續幾次檢查(每 3 分鐘)都超過門檻才算,只查原因、寄信
     resource_cpu_pct: float = 70        # ps 的 %CPU(一顆核心 = 100);使用者 2026-10-05 定 70%
@@ -406,6 +409,12 @@ class Config:
         # 個人庫頁面的副本:攝入的 claude 只寫這裡(不是 git 庫、沒有 hook),程式驗證後才寫回個人庫並 commit。
         # 個人庫的 pre-commit hook 會執行庫裡的 python 腳本,claude 改得到真的個人庫就等於能跑任意程式
         return self.state_dir / "wiki-stage"
+
+    @property
+    def ingest_scratch_dir(self) -> Path:
+        # 攝入的 claude 的暫存資料夾(例如先寫好長的 commit message 再 `git commit -F`):每筆攝入前後清空。
+        # 不開放整個 /tmp:那裡別的工作階段也放會執行的腳本(2026-11-29 使用者同意放寬暫存寫入,§6.2)
+        return self.state_dir / "ingest-tmp"
 
     @property
     def wiki_refused_dir(self) -> Path:

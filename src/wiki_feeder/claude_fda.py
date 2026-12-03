@@ -1,0 +1,157 @@
+"""Claude Code 升版後的「完整磁碟取用權限」(使用者 2026-11-28,spec §7.7「Claude Code 升版後的權限」)。
+
+macOS 的隱私權授權綁在執行檔路徑上;Homebrew 裝的 Claude Code 路徑裡有版本號
+(Homebrew 的 Caskroom 底下 `<版本>/claude`),每升一版就是一個沒授權的新程式,
+Claude Code 的背景工作階段碰到 OneDrive／Google 雲端硬碟／iCloud 就跳視窗或讀不到。
+這一項 macOS **不跳「允許」視窗**,只把新程式加進清單、開關關著,要人到系統設定裡打開。
+
+所以看門狗每輪看 claude 實際的路徑在系統 TCC 資料庫裡是不是已經打開;沒有就:
+(1) 用 launchd 直接啟動新版 claude(權限才算在 claude 頭上;從看門狗的 python 或 ssh 叫,算的是那兩個已授權的程式),
+    讓它的 SessionStart hook 碰兩個只受完整磁碟取用權限保護的資料夾 → macOS 把它加進清單(不跳視窗、不碰雲端硬碟);
+(2) 在 Mac 畫面上打開那一頁設定;(3) 寄信請使用者到 Mac 前面(或 VNC)把它打開。打開之後寄 ✅。
+只管 claude 這一個程式,其他程式的權限不管(使用者 2026-11-28)。
+"""
+from __future__ import annotations
+
+import json
+import os
+import plistlib
+import shutil
+import sqlite3
+import subprocess
+import time
+from pathlib import Path
+
+from .config import Config
+
+TCC_DB = Path("/Library/Application Support/com.apple.TCC/TCC.db")   # 系統層的;看門狗的 python 有完整磁碟取用權限才讀得到
+SERVICE = "kTCCServiceSystemPolicyAllFiles"
+GRANTED = 2
+STATE_FILE = "claude_fda.json"
+WARM_DIR = "claude-fda"
+LABEL = "tw.vli.wiki-feeder.claude-fda"
+WARM_WAIT = 180          # 等 hook 寫完結果的上限(秒);新下載的執行檔第一次跑,macOS 會先做安全掃描
+MAX_WARMS = 3            # 同一個路徑最多試幾次讓它進清單
+WARM_GAP = 3600          # 兩次之間至少隔多久(每次叫一次 haiku,約 US$0.002)
+PANE_URL = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"
+# 只受完整磁碟取用權限保護、不是雲端硬碟的資料夾(碰雲端硬碟會另外跳「取用 OneDrive 管理的檔案」的視窗)
+TOUCH = ("Library/Safari", "Library/Mail")
+DONE = "done"
+
+
+def claude_path(cfg: Config) -> str:
+    """claude 實際的執行檔(解開 /opt/homebrew/bin/claude 這種連結);找不到回空字串。"""
+    exe = cfg.claude_cmd[0] if cfg.claude_cmd else ""
+    found = shutil.which(exe) if exe else None
+    return os.path.realpath(found) if found else ""
+
+
+def fda_value(path: str, db: Path = TCC_DB) -> int | None:
+    """這個執行檔在清單裡的開關:2 = 打開;0 = 在清單裡但關著;None = 清單裡沒有。讀不到資料庫就丟例外。"""
+    con = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=5)
+    try:
+        row = con.execute("SELECT auth_value FROM access WHERE service = ? AND client = ?", (SERVICE, path)).fetchone()
+    finally:
+        con.close()
+    return None if row is None else int(row[0])
+
+
+def load(cfg: Config) -> dict:
+    try:
+        s = json.loads((cfg.state_dir / STATE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return s if isinstance(s, dict) else {}
+
+
+def save(cfg: Config, s: dict) -> None:
+    p = cfg.state_dir / STATE_FILE
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(p)
+
+
+def hook_script(result: Path) -> str:
+    lines = ["#!/bin/zsh", f"OUT='{result}'", "{"]
+    for rel in TOUCH:
+        lines.append(f'  echo "== $HOME/{rel}"; /bin/ls "$HOME/{rel}" 2>&1 | /usr/bin/head -2')
+    lines += [f"  echo {DONE}", '} > "$OUT" 2>&1', ""]
+    return "\n".join(lines)
+
+
+def job_args(path: str, hook: Path) -> list[str]:
+    """launchd 的 ProgramArguments:**第一個一定是 claude 本身**——launchd 直接啟動的程式才是權限的「負責程式」,
+    它的 hook 碰受保護的資料夾才會記在 claude 頭上。`--setting-sources project` 加上空的工作目錄:不載入
+    使用者自己的 hook 與設定,只有 --settings 這一個。"""
+    settings = {"hooks": {"SessionStart": [{"hooks": [
+        {"type": "command", "command": f"/bin/zsh '{hook}'", "timeout": 60}]}]}}
+    return [path, "-p", "只回答 ok", "--model", "haiku", "--tools", "", "--setting-sources", "project",
+            "--settings", json.dumps(settings, ensure_ascii=False)]
+
+
+def warm(cfg: Config, path: str) -> str:
+    """讓新版 claude 進「完整磁碟取用權限」的清單(開關關著;macOS 不跳視窗)。回傳一行結果給 log／信。"""
+    d = cfg.state_dir / WARM_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    result, hook, plist = d / "result.txt", d / "touch.sh", d / "job.plist"
+    result.unlink(missing_ok=True)
+    hook.write_text(hook_script(result), encoding="utf-8")
+    # 新下載的執行檔第一次從 launchd 跑會卡住不動(2026-11-28 實測;推測是 macOS 第一次執行的安全掃描,沒查證):
+    # 直接跑一次 --version 花 17 秒、之後 launchd 就正常——先在這裡跑掉(全新的複製檔實跑 warm 有效)
+    try:
+        subprocess.run([path, "--version"], capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    with open(plist, "wb") as f:
+        plistlib.dump({"Label": LABEL, "ProgramArguments": job_args(path, hook), "WorkingDirectory": str(d),
+                       "StandardOutPath": str(d / "out.txt"), "StandardErrorPath": str(d / "out.txt"),
+                       "RunAtLoad": True}, f)
+    domain = f"gui/{os.getuid()}"   # type: ignore[attr-defined]  # 只在 Mac 跑(owner 設定才打開)
+    subprocess.run(["launchctl", "bootout", f"{domain}/{LABEL}"], capture_output=True)
+    r = subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
+    if r.returncode:
+        return f"launchctl bootstrap 失敗:{(r.stderr or r.stdout).strip()[:200]}"
+    try:
+        deadline = time.monotonic() + WARM_WAIT
+        while time.monotonic() < deadline:
+            if DONE in _read(result):
+                return "新版 claude 碰過受保護的資料夾:" + " ".join(_read(result).split())[:300]
+            time.sleep(2)
+        return f"等了 {WARM_WAIT} 秒新版 claude 的 hook 都沒跑完(out.txt:{_read(d / 'out.txt')[-200:]!r})"
+    finally:
+        subprocess.run(["launchctl", "bootout", f"{domain}/{LABEL}"], capture_output=True)
+
+
+def _read(p: Path) -> str:
+    try:
+        return p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def open_pane() -> None:
+    """在 Mac 畫面上打開「完整磁碟取用權限」那一頁(使用者連 VNC 進來就看得到)。"""
+    subprocess.run(["open", PANE_URL], capture_output=True, timeout=60)
+
+
+def mail_body(path: str, listed: bool) -> str:
+    version = Path(path).parent.name
+    find = (f"2. 清單裡找 **claude**,把這一筆的開關打開(清單裡可能有好幾個 claude:滑鼠停在上面看路徑,"
+            f"要打開的是版本 {version} 這一個):\n   {path}"
+            if listed else
+            f"2. 清單裡沒有新版的 claude(看門狗試過讓它自己出現,沒成功):按清單下方的「+」,"
+            f"在選檔案的視窗按 Command+Shift+G、貼上下面這個路徑、按「打開」,再把開關打開:\n   {path}")
+    return "\n".join([
+        f"Claude Code 升到新版({version})了。macOS 的權限綁在執行檔的路徑上,新版是新的路徑,"
+        "要重新打開「完整磁碟取用權限」;打開之前,Claude Code 的背景工作階段碰到 OneDrive、Google 雲端硬碟、"
+        "iCloud 會跳視窗或讀不到。wiki-feeder 自己收件、攝入不受影響(用的是另外授權的 python)。",
+        "",
+        "## 需要你做的事(要在 Mac 的畫面上做:到 Mac 前面,或從 Windows 用 VNC 連螢幕共享)",
+        "1. 系統設定 → 隱私權與安全性 → 完整磁碟取用權限(看門狗已經試著在 Mac 畫面上打開這一頁;沒停在這頁就照這個路徑點進去)",
+        find,
+        "3. 會問 Mac 的登入密碼",
+        "",
+        "做完不用回信:看門狗每 3 分鐘看一次,看到打開了會寄 ✅。還沒打開之前每天提醒一封。",
+        "舊版的 claude(路徑裡版本號比較舊的)可以選起來按「−」刪掉,不刪也沒關係。",
+    ])

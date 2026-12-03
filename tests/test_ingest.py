@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import shlex
 import subprocess
 import sys
 from dataclasses import replace
@@ -131,6 +132,33 @@ def test_claude_gets_no_write_access_to_originals(env):
     assert "Bash(mv:*)" in args[args.index("--disallowedTools"):]
 
 
+def test_claude_gets_an_emptied_scratch_dir_for_commit_messages(env, monkeypatch):
+    """2026-11-25 攝入想把 commit message 寫到 /tmp 被擋(使用者 2026-11-29 同意放寬暫存寫入):給一個專用暫存資料夾、
+    提示明講路徑;每筆攝入前清空(上一筆或當掉那筆留的東西不交給下一筆)、結束後刪掉;它的 .claude/ 照樣不准寫。"""
+    c = env["cfg"]
+    scratch = c.ingest_scratch_dir
+    (scratch / "sub").mkdir(parents=True)
+    (scratch / "sub" / "上一筆留的.txt").write_text("old", encoding="utf-8")
+    seen = []
+    real_run = __import__("subprocess").run
+
+    def spy(cmd, *a, **k):
+        if "-p" in cmd:
+            seen.append((cmd, k.get("input", ""), sorted(p.name for p in scratch.rglob("*"))))
+        return real_run(cmd, *a, **k)
+
+    monkeypatch.setattr("wiki_feeder.ingest.subprocess.run", spy)
+    _feed(env, "s.txt", b"sss")
+    ingest(c)
+    (cmd, prompt, inside), = seen
+    assert inside == [] and not scratch.exists()
+    i = cmd.index("--add-dir")
+    assert cmd[i + 1:i + 3] == [str(c.wiki_stage_dir), str(scratch)]
+    assert f"Read(/{scratch}/**)" in cmd[cmd.index("--allowedTools"):cmd.index("--disallowedTools")]
+    assert f"Write(/{scratch / '.claude'}/**)" in cmd[cmd.index("--disallowedTools"):]
+    assert f'git commit -F "{scratch}/commit_msg.txt"' in prompt and "不要寫到 /tmp" in prompt
+
+
 def test_claude_gets_no_git_command_that_can_write_files(env):
     """git diff／log／show 的 `--output=<檔>` 能清空任意檔:不放行,而且明列在禁止清單。"""
     _feed(env, "k.txt", b"kkk")
@@ -188,12 +216,15 @@ def test_office_attachments_of_a_mail_get_the_dump_command_too(env, tmp_path):
     (md.with_name(md.stem + ".assets") / "sub").mkdir(parents=True)
     (md.with_name(md.stem + ".assets") / "sub" / "11510 分機表.xlsx").write_bytes(b"PK")
     (md.with_name(md.stem + ".assets") / "image1.png").write_bytes(b"png")
+    (md.with_name(md.stem + ".assets") / "工時.xls").write_bytes(b"old")
     tools = ("/x/uv", "run", "wiki-feeder")
 
     prompt = _prompt(target, raw, {"轉寫": {"md": str(md)}}, "", ["群組"], tools, tmp_path)
 
     xlsx = md.with_name(md.stem + ".assets") / "sub" / "11510 分機表.xlsx"   # Windows 的分隔字元是 \
     assert f"/x/uv run wiki-feeder office-dump '{xlsx}'" in prompt
+    xls = md.with_name(md.stem + ".assets") / "工時.xls"   # 舊版格式也傾印得了(2026-11-30 工時報告的附件是 .xls,提示沒列)
+    assert f"office-dump {shlex.quote(str(xls))}" in prompt
     assert "image1.png" not in prompt
     plain = _prompt(target, raw, {"轉寫": {}}, "", ["群組"], tools, tmp_path)
     assert f"office-dump '{raw}'" not in plain and "11510" not in plain
@@ -212,6 +243,39 @@ def test_prompt_says_dump_works_on_other_originals_too(env, tmp_path):
     assert f"要比對原件樹({target.raw_root})裡別份 Office 原件" in prompt
     assert "/x/uv run wiki-feeder office-dump <那份原件的完整路徑>" in prompt
     assert "office-dump" not in _prompt(target, raw, {"轉寫": {}}, "", ["群組"], (), tmp_path)   # 沒有工具指令就不提
+
+
+def test_prompt_tells_claude_whether_an_identical_original_exists(env, monkeypatch):
+    """2026-11-30 攝入想用 shasum 確認是不是同一份、被權限擋下:程式本來就有整個原件樹的雜湊,比好寫進提示。"""
+    seen = []
+    real_run = subprocess.run
+
+    def spy(cmd, *a, **k):
+        if "-p" in cmd:
+            seen.append(k.get("input", ""))
+        return real_run(cmd, *a, **k)
+
+    monkeypatch.setattr("wiki_feeder.ingest.subprocess.run", spy)
+    raw_root = env["cfg"].repo(env["cfg"].target_repo).raw_root
+    _feed(env, "a.txt", b"aaa")
+    _feed(env, "b.txt", b"bbb")
+    twin = next(d for d in sorted(raw_root.iterdir()) if d.is_dir() and not d.name.startswith("_")) / "舊檔.txt"
+    twin.write_bytes(b"bbb")
+    ingest(env["cfg"])
+
+    a, b = sorted(seen, key=lambda t: "舊檔.txt" in t)
+    assert "裡沒有跟這份逐位元相同的檔" in a and "逐位元相同的檔:" not in a
+    assert f"裡有跟這份逐位元相同的檔:{twin}。" in b and "不是 skipped 的理由" in b
+
+    # 原件已歸位到群組資料夾、又重試的那筆:不可說它跟自己相同
+    seen.clear()
+    with Ledger(env["cfg"].ledger_path) as led:
+        sha = hashlib.sha256(b"aaa").hexdigest()
+        row = led.ingest_row(sha)
+        assert row and Path(row["raw_path"]).parent != env["cfg"].target_pending
+        led.ingest_set(sha, "moved", raw_path=row["raw_path"])
+    ingest(env["cfg"])
+    assert len(seen) == 1 and "裡沒有跟這份逐位元相同的檔" in seen[0]
 
 
 def test_backfill_prompt_names_the_forbidden_words_from_the_config(env, monkeypatch):
@@ -1396,10 +1460,10 @@ def test_git_history_and_page_checks_are_allowed_one_command_at_a_time(env, monk
     tools = [a for a in allowed if a.startswith("Bash(/x/python")]
     assert tools == [f"Bash(/x/python -P -m wiki_feeder {t}:*)"
                      for t in ("office-dump", "page-history", "commit-detail", "check-pages", "table-sums",
-                               "share-check", "make-handout", "add-image", "group-readme")]
+                               "share-check", "sheet-sums", "make-handout", "add-image", "group-readme")]
     assert not any(a.startswith(("Bash(git log", "Bash(git show", "Bash(git diff")) for a in allowed)
     for t in ("check-pages <頁面路徑>", "page-history <頁面路徑>", "page-history --grep", "commit-detail <commit 雜湊>",
-              "table-sums <頁面路徑>", "share-check [--total <分母>]", "commit-detail HEAD", "make-handout --src", "add-image <", "group-readme`"):
+              "table-sums <頁面路徑>", "share-check [--total <分母>]", "sheet-sums \"<", "commit-detail HEAD", "make-handout --src", "add-image <", "group-readme`"):
         assert f"`/x/python -P -m wiki_feeder {t}" in prompt
     # commit 完的自我確認寫在 commit 那一條:只寫在第 6 條長段落時,一晚 5 筆先打 git show／log 被擋
     rule2 = prompt.split("\n2. ", 1)[1].split("\n", 1)[0]

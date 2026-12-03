@@ -188,3 +188,96 @@ def test_windows_finds_the_libreoffice_that_scribe2md_installed_itself(tmp_path,
     assert office.find_soffice() == prog / "soffice.exe"
     (prog / "soffice.com").write_bytes(b"")
     assert office.find_soffice() == prog / "soffice.com"     # .exe 會自己開黑視窗等人按 Enter
+
+
+def _timesheet(path: Path) -> Path:
+    """照 2026-11-30 工時報告的樣子:專案、用途兩欄沒有表頭,合計列的分組欄空白。"""
+    wb = Workbook()
+    wb.active.title = "工时统计"
+    ws = wb.create_sheet("工时详单")
+    ws["B2"], ws["E2"] = "任务", "Total"
+    data = [("Qi", "a", "台北", 4), ("Qi", "b", "香港", 3.5), ("黄山", "c", "台北", "1,000"), ("Qi", "d", "台北", 0.1),
+            ("Qi", "e", "台北", 0.2)]
+    for r, (proj, task, use, n) in enumerate(data, 4):
+        ws[f"A{r}"], ws[f"B{r}"], ws[f"C{r}"], ws[f"E{r}"] = proj, task, use, n
+    ws["E9"] = 1007.8
+    wb.save(path)
+    return path
+
+
+def test_sheet_sums_builds_the_cross_table_and_reports_what_it_left_out(tmp_path):
+    """345 筆工時明細的「專案 × 用途」攝入編不出來(不能跑 python),2026-11 那張表就缺了。"""
+    from wiki_feeder.office import sheet_sums
+    p = _timesheet(tmp_path / "工時.xlsx")
+    out = sheet_sums([tmp_path], str(p), "2", "a", "C", "E", 4).splitlines()
+    assert out == ["工作表 工时详单,從第 4 列起:5 筆算進去,總計 1,007.8",
+                   "| A | 台北 | 香港 | 合計 |", "|---|---:|---:|---:|",
+                   "| Qi | 4.3 | 3.5 | 7.8 |", "| 黄山 | 1,000 | 0 | 1,000 |", "| 合計 | 1,004.3 | 3.5 | 1,007.8 |",
+                   "⚠️ 分組欄空白、沒算進去的有 1 列,共 1,007.8(原件的合計列多半在這裡,可以拿來比對):第 9 列 1,007.8"]
+    # 只照一欄分組;表頭那格不是數字要講
+    one = sheet_sums([tmp_path], str(p), "详单", "C", None, "E")
+    assert "| 台北 | 1,004.3 |" in one and "加總欄不是數字、沒算進去的有 1 格:E2 'Total'" in one
+
+
+def test_sheet_sums_merged_keys_uncached_formulas_and_total_rows(tmp_path):
+    from wiki_feeder.office import sheet_sums
+    wb = Workbook()
+    ws = wb.active
+    for r, (k, v) in enumerate([("甲", 1), (None, 2), ("乙", "=1+1"), ("小計", 3)], 1):
+        ws[f"A{r}"], ws[f"B{r}"] = k, v
+    ws.merge_cells("A1:A2")
+    p = tmp_path / "x.xlsx"
+    wb.save(p)   # openpyxl 存的公式沒有計算結果
+    out = sheet_sums([tmp_path], str(p), None, "A", None, "B")
+    assert "| 甲 | 3 |" in out
+    assert "公式沒有存下計算結果、沒算進去的有 1 格:B3" in out
+    assert "像合計列的名稱(小計)" in out
+
+
+def test_sheet_sums_only_reads_originals_and_cache_and_explains_bad_arguments(tmp_path):
+    import pytest
+
+    from wiki_feeder.office import OfficeDumpError, sheet_sums
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    outside = _timesheet(tmp_path / "外面.xlsx")
+    p = _timesheet(raw / "工時.xlsx")
+    (raw / "a.txt").write_text("a", encoding="utf-8")
+    (raw / "壞.xlsx").write_bytes(b"not a zip")
+    for bad in (str(outside), str(raw / ".." / "外面.xlsx"), str(raw / "沒有.xlsx")):
+        with pytest.raises(OfficeDumpError, match="不是原件樹或轉寫快取裡的檔"):
+            sheet_sums([raw], bad)
+    for args, why in ((("a.txt",), "不支援"), (("壞.xlsx",), "讀不成 Excel"),
+                      (("工時.xlsx", "工時詳單"), "改用第幾張:1 工时统计、2 工时详单"),   # 照繁化過的轉寫打,對不到
+                      (("工時.xlsx", "2", "A"), "要給 --rows"), (("工時.xlsx", None, "A", None, "E"), "用 --sheet"),
+                      (("工時.xlsx", "2", "A", None, "ZZ"), "不是這張工作表的欄號"),
+                      (("工時.xlsx", "2", "=1", None, "E"), "不是這張工作表的欄號")):
+        with pytest.raises(OfficeDumpError, match=why):
+            sheet_sums([raw], str(raw / args[0]), *args[1:])
+    # 不給欄號:列出工作表與前幾列,讓 claude 找欄號
+    look = sheet_sums([raw], str(p))
+    assert look.startswith("工作表:1 工时统计、2 工时详单") and "A4: 'Qi'|B4: 'a'|C4: '台北'|E4: '4'" in look
+
+
+def test_sheet_sums_upgrades_old_xls_first(tmp_path, monkeypatch):
+    """工時報告的附件是 .xls:先在暫存資料夾轉成 xlsx 再算。"""
+    from wiki_feeder import office
+    old = tmp_path / "工時.xls"
+    old.write_bytes(b"old")
+    monkeypatch.setattr(office, "upgrade", lambda src, work: _timesheet(work / "工時.xlsx"))
+    assert "總計 1,007.8" in office.sheet_sums([tmp_path], str(old), "2", "A", "C", "E", 4)
+
+
+def test_sheet_sums_command_reads_the_configured_folders(cfg, tmp_path, capsys):
+    from dataclasses import replace
+
+    from wiki_feeder.cli import main
+    from wiki_feeder.config import RepoConfig
+    cfg = replace(cfg, repos=(RepoConfig("company", "公事庫", tmp_path / "FWIKI", tmp_path / "FRaw", "me/FWIKI"),))
+    cfg.md_cache.mkdir(parents=True, exist_ok=True)
+    p = _timesheet(cfg.md_cache / "工時.xlsx")
+    assert main(["sheet-sums", str(p), "--sheet", "2", "--rows", "A", "--cols", "C", "--value", "E", "--from", "4"],
+                cfg=cfg) == 0
+    assert "總計 1,007.8" in capsys.readouterr().out
+    assert main(["sheet-sums", str(_timesheet(tmp_path / "外面.xlsx"))], cfg=cfg) == 1
+    assert "失敗" in capsys.readouterr().out

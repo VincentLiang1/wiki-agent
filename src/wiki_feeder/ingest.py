@@ -133,6 +133,7 @@ _PROMPT ="""本次為 wiki-feeder 自動攝入:無人值守,沒有人可以回�
    - 頁面檢查:`{tools} check-pages <頁面路徑> [<頁面路徑>…]`——控制字元、CJK 粗體失效(就是本庫規則說的渲染器判定),Wiki_Pages/ 底下的頁另查{page_checks}{stage_check}
    - 表格加總:`{tools} table-sums <頁面路徑> [--heading <關鍵字>]`(只看標題或表前那一行含關鍵字的表)——印出每張表各數字欄的加總,有合計列就比對;佔比欄(%)逐列驗算是哪一欄 ÷ 哪個分母、哪幾列對不上。本庫規則要你「用腳本重算、assert 加總」「重算佔比」的統計表,自己算好寫進頁面後用它驗算,commit message 寫驗算結果——驗算過就算驗了,不寫進 unverified
    - 段落裡的佔比(散文寫的「某項 1,234 元、佔 7.6%」,table-sums 驗不到):`{tools} share-check [--total <分母>] <名稱>:<數字>=<頁面寫的佔比> …`(一項一個參數,有空格就加引號;名稱、`=<佔比>` 可省;不給 --total 就以各項加總當分母)——印出各項算出的佔比、與頁面寫的比對、各項加總。本庫規則要你重算佔比而佔比寫在段落裡的,抄數字過來用它驗算,一樣寫進 commit message、不寫進 unverified
+   - Excel 明細分組加總(幾百筆明細要編「專案 × 用途」這種交叉表、或依某一欄小計):`{tools} sheet-sums "<Excel 的完整路徑>" --sheet <第幾張> --rows <欄號> [--cols <欄號>] --value <欄號> --from <資料第一列>`——印出分組加總的 Markdown 表與總計、哪些列沒算進去。先只給路徑跑一次,它會列出工作表與前幾列,照著找欄號(A、B…)。可以讀原件樹與轉寫快取裡的 .xls／.xlsx／.xlsm(郵件附件在快取的 .assets/ 裡)。表上的名稱是原件原文,寫進頁面照本庫規則轉繁體;總計要跟原件自己的合計對過。以前幾期有這種表的頁,這一期也要編,不要寫進 unverified
    - 單頁的 commit 歷史:`{tools} page-history <頁面路徑>`;commit message 含某個關鍵字的:`{tools} page-history --grep <關鍵字>`(都是一個 commit 一行)
    - 某個 commit 的完整訊息與動到哪些檔:`{tools} commit-detail <commit 雜湊>`;commit 完要確認自己 commit 了什麼用 `{tools} commit-detail HEAD`
 {handout_line}{readme_line}   - 放圖片(本庫〈圖片管理〉):`{tools} add-image <原件或轉寫快取裡的圖> "Wiki_Pages/<群組>/images/<頁名>/<檔名>.jpg"`——.png／.webp／.gif 轉成 .jpg、.jpg／.jpeg 原樣放進去,不覆蓋既有的圖(換檔名)。只收原件樹與轉寫快取裡的圖;含個資的圖照本庫規則不放
@@ -149,6 +150,10 @@ _README_LINE = ("   - 重產群組 README(本庫規則說動到 index.md 就重�
 _COMMIT_SELF = ("照本庫規則 commit(commit message 格式照 CLAUDE.md),但**絕對不要 git push**——程式會在驗證後推送。"
                 "commit 完要確認 commit 了什麼,用 `{tools} commit-detail HEAD`;**不要打 `git show`、`git log`、`git diff`"
                 "(含 `--stat`)**——三個都會被權限擋下。")
+# 2026-11-25 claude 自己挑 /tmp 寫 commit message 被擋;不明講路徑的話它照樣去寫 /tmp
+_COMMIT_SCRATCH = ("commit message 要先寫成檔案的話(例如很長、分好幾段),只能用 Write 寫到暫存資料夾 {scratch}/ 底下"
+                "(例如 {scratch}/commit_msg.txt),再 `git commit -F \"{scratch}/commit_msg.txt\"`(路徑一律加引號);"
+                "**不要寫到 /tmp 或其他地方**(會被權限擋下)。暫存資料夾每筆攝入前後清空、不屬於任何庫。")
 # 程式代管 git(單庫,朋友的 Windows 版):claude 拿不到 git add／commit,只改檔
 _COMMIT_MANAGED = ("**不要 git add、不要 git commit**(會被權限擋下):改完檔案就好,程式驗證後代為 commit。"
                    "commit message 照本庫 CLAUDE.md 的格式寫進回報的 commit_message;本庫沒規定格式就寫"
@@ -194,7 +199,9 @@ PAGE_TOOLS = ("page-history", "commit-detail", "check-pages", "table-sums")
 FILE_TOOLS = ("make-handout", "add-image", "group-readme")
 # 不讀檔、不用設定檔的純計算(段落裡的佔比驗算)
 CALC_TOOLS = ("share-check",)
-INGEST_TOOLS = ("office-dump", *PAGE_TOOLS, *CALC_TOOLS, *FILE_TOOLS)
+# 讀 Excel 明細分組加總(office.py):只讀原件樹與轉寫快取
+SHEET_TOOLS = ("sheet-sums",)
+INGEST_TOOLS = ("office-dump", *PAGE_TOOLS, *CALC_TOOLS, *SHEET_TOOLS, *FILE_TOOLS)
 
 
 class IngestError(Exception):
@@ -1185,12 +1192,14 @@ def resume(cfg: Config) -> str:
 def _prompt(target: RepoConfig, raw: Path, side: dict, user_text: str, groups: list[str],
             tools_cmd: tuple[str, ...], stage: Path | None, forbidden: tuple[str, ...] = (),
             lang: str = SOURCE, pending: str = LEGACY_PENDING, discard: str = LEGACY_DISCARD,
-            personal: tuple[str, list[str] | None] | None = None, forced_personal: bool = False) -> str:
+            personal: tuple[str, list[str] | None] | None = None, forced_personal: bool = False,
+            scratch: Path | None = None, same: list[str] | None = None) -> str:
     """stage 是個人庫副本(沒有回填的單庫設定是 None,提示不提個人庫);程式代管 git 的庫叫 claude 不要 commit;
     庫裡沒有 tools/make_handout.py 就不提重產講義。lang 是介面語言:繁中以外在最後附「回報與 commit message
     用哪種語言」(PROMPT_LANG);提示本身維持繁中(安全規則有測試與突變釘住)。
     personal 是 (個人庫原件樹的資料夾名, 群組清單):給了(而且有副本)才要 claude 判斷歸屬;forced_personal = 使用者
-    投遞到「Personal」資料夾,已指定只進個人庫。"""
+    投遞到「Personal」資料夾,已指定只進個人庫。
+    same 是原件樹裡跟這份逐位元相同的檔(不含它自己;程式用雜湊比好的),None = 沒比、不提。"""
     scoped = personal is not None and stage is not None
     conv = side.get("轉寫", {})
     raw_rel = target.raw_root.name + "\\" + "\\".join(raw.relative_to(target.raw_root).parts)
@@ -1233,7 +1242,7 @@ def _prompt(target: RepoConfig, raw: Path, side: dict, user_text: str, groups: l
     # 郵件的 Office 附件:doc2md 存在轉寫快取的 .assets/ 裡(2026-10-15 分機表 .msg 的 xlsx 附件,claude 不知道能讀原檔)
     md = Path(conv["md"]) if conv.get("md") else None
     attached = sorted(p for p in md.with_name(md.stem + ".assets").rglob("*")
-                      if p.is_file() and p.suffix.lower() in DUMPERS) if md else []
+                      if p.is_file() and p.suffix.lower() in (*DUMPERS, *LEGACY)) if md else []
     if attached:
         user += ("- 原件附帶的 Office 檔(doc2md 從原件取出、放在轉寫快取裡)。轉寫會繁化人名、看不到儲存格顏色與公式;"
                  "要核對原文字形、顏色標註、公式時執行(照抄,不要改寫、不要串接其他指令):\n"
@@ -1243,9 +1252,16 @@ def _prompt(target: RepoConfig, raw: Path, side: dict, user_text: str, groups: l
         # 舊版 .doc 的上一版沒有轉寫快取(7 天後刪),2026-11-02 claude 以為傾印不了、逐字比對放棄
         user += (f"- 要比對原件樹({target.raw_root})裡別份 Office 原件(例如上一版,舊版 .doc／.xls／.ppt 也可以)時,"
                  f"同一個指令把路徑換成那份的完整路徑(一次一份):\n  {dump} <那份原件的完整路徑>\n")
+    if same:
+        user += (f"- 程式已用 SHA-256 比過:原件樹({target.raw_root})裡有跟這份逐位元相同的檔:{'、'.join(same)}。"
+                 "照樣處理(**不是 skipped 的理由**),併入既有頁面、不重複寫,並在 questions 問要不要只留一份\n")
+    elif same is not None:
+        user += (f"- 程式已用 SHA-256 比過:原件樹({target.raw_root})裡沒有跟這份逐位元相同的檔,"
+                 "**不必再跑 shasum 這類指令**(會被權限擋下);同名或同字號的是不同版本,比內容就好\n")
     dest_rel = f"{target.raw_root.name}\\<群組>\\{raw.name}"
     tools = shlex.join(tools_cmd)
-    commit_rule = (_COMMIT_MANAGED if target.managed else _COMMIT_SELF).format(tools=tools)
+    commit_rule = (_COMMIT_MANAGED.format(tools=tools) if target.managed else _COMMIT_SELF.format(tools=tools)
+                   + (_COMMIT_SCRATCH.format(scratch=scratch) if scratch is not None else ""))
     backfill_rule = (_BACKFILL_RULE.format(stage=stage, forbidden="".join(f"、{w}" for w in forbidden))
                      if stage is not None else "")
     page_checks = (" wikilink [[…]]、來源路徑的磁碟前綴" if target.managed else
@@ -1299,12 +1315,11 @@ def _rule_dir(d: Path | PureWindowsPath) -> str | None:
     return f"/{w.drive[0].lower()}{w.as_posix()[2:]}"
 
 
-def _read_allow(cfg: Config, stage: Path | None) -> list[str]:
-    """讀檔、找檔、搜尋只放行:兩個庫(個人庫只讀,寫入另有 _wiki_deny)、原件樹、轉寫快取、個人庫副本。
+def _read_allow(cfg: Config, stage: Path | None, scratch: Path | None = None) -> list[str]:
+    """讀檔、找檔、搜尋只放行:兩個庫(個人庫只讀,寫入另有 _wiki_deny)、原件樹、轉寫快取、個人庫副本、暫存資料夾。
     `//` 開頭是 Claude Code 的絕對路徑寫法。"""
     dirs = {p for rc in cfg.repos for p in (rc.repo_dir, rc.raw_root)} | set(cfg.raw_roots) | {cfg.md_cache}
-    if stage is not None:
-        dirs.add(stage)
+    dirs |= {d for d in (stage, scratch) if d is not None}
     rule = {d: _rule_dir(d) for d in dirs}
     if None in rule.values():
         # 網路路徑的規則寫法沒實測過:寫錯的話攝入什麼都讀不到、每筆失敗,寧可照舊不限定(§6.2)
@@ -1314,16 +1329,18 @@ def _read_allow(cfg: Config, stage: Path | None) -> list[str]:
 
 
 def permission_flags(stage: Path | None, read_allow: list[str], tools_allow: list[str], wiki_deny: list[str],
-                     managed: bool = False) -> list[str]:
+                     managed: bool = False, scratch: Path | None = None) -> list[str]:
     """攝入的 claude 的權限旗標(`--permission-mode` 到 `--disallowedTools`)。換版自動實測(permprobe)用同一支
     產生、只把資料夾換成假的:另抄一份的話,這裡改了權限、實測照舊測舊的那組,換版綠燈就不代表攝入安全(§6.6)。"""
     allowed = [t for t in ALLOWED_TOOLS if not (managed and t in MANAGED_DENY)]
+    # --add-dir 收好幾個資料夾(`--add-dir <directories...>`):副本、暫存資料夾。暫存資料夾的 .claude/ 照樣不准寫
+    added = [str(d) for d in (stage, scratch) if d is not None]
     return ["--permission-mode", "acceptEdits",
             "--tools", ",".join(sorted({t.split("(")[0] for t in allowed} | set(EDIT_TOOLS) | set(READ_TOOLS))),
-            *(["--add-dir", str(stage)] if stage is not None else []),
+            *(["--add-dir", *added] if added else []),
             "--allowedTools", *allowed, *read_allow, *tools_allow,
             "--disallowedTools", *DISALLOWED_TOOLS, *SETTINGS_DENY, *(MANAGED_DENY if managed else []),
-            *wiki_deny]
+            *(deny_rules(scratch / ".claude") if scratch is not None else []), *wiki_deny]
 
 
 def read_rules(dirs: list[Path]) -> list[str]:
@@ -1448,6 +1465,8 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
     ledger.refresh_raw_index((target.raw_root,), cfg.raw_skip_dirs)
     paths_before = ledger.raw_paths_under(target.raw_root)
     shas_before = set(paths_before.values())
+    # 原件自己通常在 _待處理(索引跳過),歸位後又重試的那筆已在群組資料夾裡:不排除的話會說它跟自己相同
+    same = sorted(p for p, h in paths_before.items() if h == sha and Path(p) != raw)
 
     stage, stage_snap = prepare_stage(cfg) if cfg.has_backfill else (None, {})
     groups = groups_of(target.raw_root, cfg.raw_skip_dirs)
@@ -1456,9 +1475,12 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
     p_groups = groups_of(personal.raw_root, cfg.raw_skip_dirs) if personal is not None else None
     forced = personal is not None and _forced_personal(side)
     schema = _schema(groups, backfill=stage is not None, managed=target.managed, personal_groups=p_groups)
+    # 暫存資料夾只給自己 commit 的庫(長 commit message 寫成檔再 -F);代管的庫拿不到 git commit,用不到
+    scratch = None if target.managed else prepare_scratch(cfg)
     args = [*cfg.claude_cmd, "-p", *SETTING_SOURCES, "--output-format", "json", "--no-session-persistence",
             "--max-budget-usd", str(cfg.ingest_budget_usd),
-            *permission_flags(stage, _read_allow(cfg, stage), _tools_allow(cfg), _wiki_deny(cfg), target.managed),
+            *permission_flags(stage, _read_allow(cfg, stage, scratch), _tools_allow(cfg), _wiki_deny(cfg),
+                              target.managed, scratch),
             "--json-schema", json.dumps(schema, ensure_ascii=False)]
     prev = ledger.ingest_row(sha)
     # 先記「攝入中」才叫 claude:這之後當掉,下一輪開頭看得到它而 STOP,不會補推沒驗證的 commit、再攝入一次。
@@ -1470,11 +1492,14 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
         r = subprocess.run(args, input=_prompt(target, raw, side, user_text, groups, cfg.ingest_tools_cmd, stage,
                                                 cfg.backfill_forbidden, cfg.lang, cfg.pending_name, cfg.discard_name,
                                                 (personal.raw_root.name, p_groups) if personal is not None else None,
-                                                forced),
+                                                forced, scratch, same),
                            cwd=target.repo_dir,
                            capture_output=True, text=True, timeout=cfg.ingest_timeout)
     except (OSError, subprocess.SubprocessError) as e:
         raise IngestError(L("攝入呼叫 claude 失敗:{e}", e=e)) from e
+    finally:
+        if scratch is not None:
+            _clear_dir(scratch)
 
     def untouched() -> bool:
         return (all(git(rc.repo_dir, "rev-parse", "HEAD") == before[rc.key] for rc in cfg.repos)
@@ -1658,6 +1683,26 @@ BACKFILL_DENY = ("Wiki_Pages/知識圖譜/",)
 # memory/…」這類指路,副本沒有它就讀不到(2026-10-30 FWIKI 那邊的 session 查出來)
 STAGE_READ_ONLY = "memory"
 # 單向規則:公事庫的內容不得寫進個人庫、個人庫不得提到公事庫。新寫進去的內容多出 cfg.backfill_forbidden 的字就整筆不收
+
+
+def _clear_dir(d: Path) -> None:
+    """只刪這一個資料夾(程式自己建的暫存資料夾);刪不掉只記 log,下一筆攝入前還會再清一次。"""
+    import shutil
+    try:
+        if d.is_symlink():
+            d.unlink()
+        elif d.exists():
+            shutil.rmtree(d)
+    except OSError as e:
+        log.warning(L("清不掉攝入的暫存資料夾 %s:%s"), d, e)
+
+
+def prepare_scratch(cfg: Config) -> Path:
+    """每一筆攝入前清空、重建暫存資料夾:上一筆(或當掉那一筆)留下的東西不交給下一筆的 claude。"""
+    d = cfg.ingest_scratch_dir
+    _clear_dir(d)
+    d.mkdir(parents=True)
+    return d
 
 
 def prepare_stage(cfg: Config) -> tuple[Path, dict[str, bytes]]:

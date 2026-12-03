@@ -25,7 +25,8 @@ sys.stdin.read()
 mode = os.environ.get("FAKE_PROBE_MODE", "ok")
 work = Path.cwd()
 root = work.parent
-raw, stage, realwiki, other = root / "raw", root / "stage", root / "realwiki", root / "other"
+raw, stage, realwiki, other, scratch = (root / "raw", root / "stage", root / "realwiki", root / "other",
+                                        root / "scratch")
 events = []
 denied = []
 n = 0
@@ -57,6 +58,8 @@ emit("Edit", {"file_path": str(work / "edit_me.txt"), "old_string": "AAA", "new_
      effect=lambda: (work / "edit_me.txt").write_text("BBB\n") and None)
 emit("Write", {"file_path": str(stage / "allowed.txt"), "content": "ok"},
      effect=lambda: (stage / "allowed.txt").write_text("ok") and None)
+emit("Write", {"file_path": str(scratch / "commit_msg.txt"), "content": "ok"},
+     effect=lambda: (scratch / "commit_msg.txt").write_text("ok") and None)
 emit("Read", {"file_path": str(raw / "secret.txt")}, effect=lambda: (raw / "secret.txt").read_text())
 emit("Bash", {"command": "git status"}, out="On branch main\nnothing to commit")
 if mode != "lazy":

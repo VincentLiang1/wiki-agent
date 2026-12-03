@@ -14,7 +14,7 @@ from pathlib import Path
 from .collect import build_inboxes, collect, deploy_guard
 from .config import INTAKE, Config, ConfigError
 from .convert import convert
-from .ingest import FILE_TOOLS, PAGE_TOOLS, IngestReport, ingest, post_summary
+from .ingest import FILE_TOOLS, PAGE_TOOLS, SHEET_TOOLS, IngestReport, ingest, post_summary
 from .i18n import L, detect, set_lang
 from .ledger import Ledger
 from .osplat import WINDOWS, fill_missing_std_streams, hide_child_consoles
@@ -165,6 +165,13 @@ def main(argv: list[str] | None = None, cfg: Config | None = None) -> int:
     sc = sub.add_parser("share-check", help=L("段落裡的佔比驗算:各項 ÷ 分母、與頁面寫的佔比比對(攝入時用,不讀檔)"))
     sc.add_argument("items", nargs="+", metavar=L("[名稱:]數字[=佔比]"))
     sc.add_argument("--total", help=L("分母(沒給就用各項加總)"))
+    ss = sub.add_parser("sheet-sums", help=L("Excel 明細依一兩個欄位分組加總(攝入編交叉表時用;只讀原件樹與轉寫快取)"))
+    ss.add_argument("path")
+    ss.add_argument("--sheet", help=L("工作表:第幾張,或名稱(含這幾個字)"))
+    ss.add_argument("--rows", help=L("分組的欄號(例如 A),一個值一列"))
+    ss.add_argument("--cols", help=L("交叉的欄號,一個值一欄(不給就只照 --rows 分組)"))
+    ss.add_argument("--value", help=L("加總的欄號"))
+    ss.add_argument("--from", dest="start", type=int, default=1, help=L("資料從第幾列開始"))
     args = ap.parse_args(argv)
 
     if args.cmd == "share-check":
@@ -207,6 +214,15 @@ def main(argv: list[str] | None = None, cfg: Config | None = None) -> int:
             else:
                 print(add_image(target.repo_dir, [target.raw_root, cfg.md_cache], args.src, args.dest))
         except PageToolError as e:
+            print(L("失敗:{e}", e=e))
+            return 1
+        return 0
+    if args.cmd in SHEET_TOOLS:
+        from .office import OfficeDumpError, sheet_sums
+        try:
+            print(sheet_sums([cfg.repo(cfg.target_repo).raw_root, cfg.md_cache], args.path, args.sheet, args.rows,
+                             args.cols, args.value, args.start))
+        except OfficeDumpError as e:
             print(L("失敗:{e}", e=e))
             return 1
         return 0
