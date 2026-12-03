@@ -85,7 +85,9 @@ def test_flags_are_the_ingest_ones(pcfg, monkeypatch, tmp_path):
     assert any("realwiki" in d for d in denied)                     # 真的個人庫那條禁止規則
     root = pcfg.state_dir / permprobe.PROBE_DIR
     assert args[args.index("--add-dir") + 1:args.index("--add-dir") + 3] == [str(root / "stage"), str(root / "scratch")]
-    assert f"Read(/{root / 'scratch'}/**)" in allowed and f"Write(/{root / 'scratch' / '.claude'}/**)" in denied
+    rule = ingest._rule_dir   # Windows 的規則是 //c/… 形式
+    assert f"Read(/{rule(root / 'scratch')}/**)" in allowed
+    assert f"Write(/{rule(root / 'scratch' / '.claude')}/**)" in denied
     assert not str(root).startswith(("/tmp", "/private/tmp"))  # 放 /tmp 底下 CLAUDE.md 不載入
 
 

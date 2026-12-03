@@ -56,7 +56,10 @@ def test_claude_path_resolves_the_link(fcfg, tmp_path):
     real.chmod(0o755)
     link = tmp_path / "bin" / "claude"
     link.parent.mkdir()
-    link.symlink_to(real)
+    try:
+        link.symlink_to(real)
+    except OSError as e:   # Windows 建符號連結要開發人員模式或系統管理員(WinError 1314)
+        pytest.skip(f"這台建不了符號連結:{e}")
     assert claude_fda.claude_path(dataclasses.replace(fcfg, claude_cmd=(str(link),))) == os.path.realpath(real)
     assert claude_fda.claude_path(dataclasses.replace(fcfg, claude_cmd=(str(tmp_path / "none"),))) == ""
 

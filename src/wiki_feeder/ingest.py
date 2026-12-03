@@ -1299,8 +1299,9 @@ def _wiki_deny(cfg: Config) -> list[str]:
 
 
 def deny_rules(d: Path) -> list[str]:
-    """某個資料夾禁止 Write／Edit(_wiki_deny 與換版實測共用)。"""
-    return [f"{t}(/{d}/**)" for t in EDIT_TOOLS]
+    """某個資料夾禁止 Write／Edit(_wiki_deny 與換版實測共用)。路徑跟允許規則同一種寫法(`_rule_dir`):Windows 上原樣放
+    反斜線的話是沒驗過的形式。網路路徑沒有驗過的寫法,照原樣列(墊底的,不列更糟)。"""
+    return [f"{t}(/{_rule_dir(d) or d}/**)" for t in EDIT_TOOLS]
 
 
 def _rule_dir(d: Path | PureWindowsPath) -> str | None:

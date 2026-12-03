@@ -154,8 +154,9 @@ def test_claude_gets_an_emptied_scratch_dir_for_commit_messages(env, monkeypatch
     assert inside == [] and not scratch.exists()
     i = cmd.index("--add-dir")
     assert cmd[i + 1:i + 3] == [str(c.wiki_stage_dir), str(scratch)]
-    assert f"Read(/{scratch}/**)" in cmd[cmd.index("--allowedTools"):cmd.index("--disallowedTools")]
-    assert f"Write(/{scratch / '.claude'}/**)" in cmd[cmd.index("--disallowedTools"):]
+    from wiki_feeder.ingest import _rule_dir   # Windows 的規則是 //c/… 形式
+    assert f"Read(/{_rule_dir(scratch)}/**)" in cmd[cmd.index("--allowedTools"):cmd.index("--disallowedTools")]
+    assert f"Write(/{_rule_dir(scratch / '.claude')}/**)" in cmd[cmd.index("--disallowedTools"):]
     assert f'git commit -F "{scratch}/commit_msg.txt"' in prompt and "不要寫到 /tmp" in prompt
 
 
@@ -565,6 +566,8 @@ def test_windows_read_rules_use_posix_drive_form_and_fall_back_on_network_paths(
     assert ing._rule_dir(PureWindowsPath(r"D:\Raw Sources\原件")) == "/d/Raw Sources/原件"
     assert ing._rule_dir(PureWindowsPath(r"C:\Users\a")) == "/c/Users/a"
     assert ing._rule_dir(PureWindowsPath(r"\\nas\share\FRaw")) is None
+    # 禁止規則跟允許規則同一種寫法(2026-12-03 Windows 收尾時發現它原樣放反斜線)
+    assert ing.deny_rules(PureWindowsPath(r"C:\Users\a\.claude"))[0].endswith("(//c/Users/a/.claude/**)")
     cfg = replace(env["cfg"], raw_roots=(*env["cfg"].raw_roots, PureWindowsPath(r"\\nas\share\FRaw")))
     with caplog.at_level(logging.WARNING):
         assert ing._read_allow(cfg, None) == ["Read", "Glob", "Grep"]
@@ -1409,7 +1412,9 @@ def test_claude_never_touches_the_real_wiki(env, monkeypatch):
     assert {"Write", "Edit"} <= set(cmd[cmd.index("--tools") + 1].split(","))
     assert not [t for t in allowed if t.split("(")[0] in ("Write", "Edit")]
     denied = cmd[cmd.index("--disallowedTools") + 1:]
-    assert f"Write(/{env['fwiki'].parent / 'WIKI'}/**)" in denied and f"Edit(/{env['fwiki'].parent / 'WIKI'}/**)" in denied
+    from wiki_feeder.ingest import _rule_dir   # Windows 的規則是 //c/… 形式
+    real = _rule_dir(env['fwiki'].parent / 'WIKI')
+    assert f"Write(/{real}/**)" in denied and f"Edit(/{real}/**)" in denied
     assert str(env["fwiki"].parent / "WIKI") not in cmd and f"副本在 {stage}" in prompt
     assert r.outcomes[0].error.startswith("STOP:") and "WIKI" in r.outcomes[0].error
     assert c.ingest_stop_path.exists()
