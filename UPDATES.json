@@ -1,5 +1,13 @@
 [
  {
+  "source": "561d1b9",
+  "date": "2026-12-11",
+  "needs_human": false,
+  "zh-Hant": "- 新增(只有 Mac):知識庫規則要攝入時畫 SVG 示意圖的話,Claude 會先把圖轉成 PNG 看過再提交,線條、箭頭疊在一起看得出來;Windows 沒有變化\n- 說明:〈會議助手全套服務架構〉第 1 層加上 iPhone、Android App 的下載連結\n- 內部調整:作者自己那台的看門狗與摘要信提醒,你的電腦沒有變化\n- 不必做任何事",
+  "zh-Hans": "- 新增(仅 Mac):知识库规则要求摄入时画 SVG 示意图的话,Claude 会先把图转成 PNG 看过再提交,线条、箭头叠在一起看得出来;Windows 没有变化\n- 说明:〈会议助手全套服务架构〉第 1 层加上 iPhone、Android App 的下载链接\n- 内部调整:作者自己那台的看门狗与摘要邮件提醒,你的电脑没有变化\n- 不必做任何事",
+  "en": "- New (Mac only): if your knowledge base rules ask for SVG diagrams during ingest, Claude now renders each one to PNG and looks at it before committing, so overlapping lines and arrows get caught; nothing changes on Windows\n- Docs: Level 1 of How Notetaker Fits Together now has download links for the iPhone and Android apps\n- Internal change: watchdog and summary-mail reminders on the author's own machine; nothing changes on your computer\n- Nothing to do"
+ },
+ {
   "source": "2dc529f",
   "date": "2026-12-03",
   "needs_human": false,

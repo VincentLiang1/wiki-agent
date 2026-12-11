@@ -46,6 +46,7 @@ class Problem:
     title: str      # 信件主旨用的一句話
     detail: str     # 交給修理的事實(不可信的資料:可能含檔名、攝入的輸出)
     report_only: bool = False   # 只查原因、寄信(資源類:佔用的多半不是 wiki-feeder 的行程)
+    since: float | None = None   # 問題從什麼時候開始(STOP 的「時間」);分辨修理後還是同一個、還是又發生
 
 
 def hung_limits(cfg: Config) -> dict[str, tuple[Path, float]]:
@@ -207,10 +208,14 @@ def detect(cfg: Config, now: float | None = None, agents_check=agents_not_loaded
         # 鍵有種類就用種類:大量刪減的原因裡列著被砍的頁面路徑,normalize 只去得掉原件檔名,砍到別頁就算成
         # 新問題,每次都開一個修理(它又不能解除這種),7 天內再發生就該直接找人
         kind = info.get("種類") if isinstance(info.get("種類"), str) else ""
+        try:
+            since: float | None = datetime.fromisoformat(str(info["時間"])).timestamp()
+        except (KeyError, ValueError):
+            since = None
         # 換版實測失守停的(§6.6):寄 🛑 的是實測自己;自動修理不能解除、也不該去動權限,不開修理
         if kind != STOP_PERMPROBE:
             found.append(Problem("stop", "stop:" + (kind or normalize(reason, name)), f"攝入停住({name})",
-                                 f"ingest.stop 內容:\n{text}"))
+                                 f"ingest.stop 內容:\n{text}", since=since))
 
     dep = deploying(cfg)
     for r in ([] if dep else running(cfg)):   # 發佈握著全部的鎖:這時不會有任何一輪在跑

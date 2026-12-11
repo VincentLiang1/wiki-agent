@@ -5,10 +5,13 @@ macOS 的隱私權授權綁在執行檔路徑上;Homebrew 裝的 Claude Code 路
 Claude Code 的背景工作階段碰到 OneDrive／Google 雲端硬碟／iCloud 就跳視窗或讀不到。
 這一項 macOS **不跳「允許」視窗**,只把新程式加進清單、開關關著,要人到系統設定裡打開。
 
-所以看門狗每輪看 claude 實際的路徑在系統 TCC 資料庫裡是不是已經打開;沒有就:
-(1) 用 launchd 直接啟動新版 claude(權限才算在 claude 頭上;從看門狗的 python 或 ssh 叫,算的是那兩個已授權的程式),
-    讓它的 SessionStart hook 碰兩個只受完整磁碟取用權限保護的資料夾 → macOS 把它加進清單(不跳視窗、不碰雲端硬碟);
-(2) 在 Mac 畫面上打開那一頁設定;(3) 寄信請使用者到 Mac 前面(或 VNC)把它打開。打開之後寄 ✅。
+沒打開時大部分功能照常:攝入、修理、ssh 進來開的 claude,權限都算在已授權的 python／sshd 頭上;
+只有 claude 自己當「負責程式」的背景工作階段(`claude daemon` 叫起的)碰到受保護的資料夾才被擋。
+所以**只在真的碰壁時才找人**(使用者 2026-12-04,取代 11-28 的「一升版就提醒」):看門狗每輪看 claude 實際的路徑
+在系統 TCC 資料庫裡是不是已經打開;沒有就讀 tccd 的 log(`hits`),看有沒有權限請求算在這個路徑頭上、沒被允許。
+碰壁了才:(1) 清單裡沒有就用 launchd 直接啟動新版 claude,讓它的 SessionStart hook 碰兩個只受完整磁碟取用權限
+保護的資料夾 → macOS 把它加進清單(`warm`;從看門狗的 python 叫,算的是 python);(2) 在 Mac 畫面上打開那一頁設定;
+(3) 寄信請使用者到 Mac 前面(或 VNC)把它打開,每天一封直到打開。寄過 🛑 的,打開之後寄 ✅。
 只管 claude 這一個程式,其他程式的權限不管(使用者 2026-11-28)。
 """
 from __future__ import annotations
@@ -16,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -37,6 +41,20 @@ PANE_URL = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extensi
 # 只受完整磁碟取用權限保護、不是雲端硬碟的資料夾(碰雲端硬碟會另外跳「取用 OneDrive 管理的檔案」的視窗)
 TOUCH = ("Library/Safari", "Library/Mail")
 DONE = "done"
+# 碰壁偵測:讀 tccd 的 log(`log show`),權限請求的三行用 msgID 串起來——ATTRIBUTION 寫負責程式、CTX 寫哪一項權限、
+# RESULT 寫結果(2 = 允許)。跳視窗等人回答時可能還沒有 RESULT,所以「沒有允許的結果」都算碰壁
+LOG_PREDICATE = ('process == "tccd" AND (eventMessage CONTAINS "AUTHREQ_ATTRIBUTION" '
+                 'OR eventMessage CONTAINS "AUTHREQ_CTX" OR eventMessage CONTAINS "AUTHREQ_RESULT")')
+SCAN_MARGIN = 10         # 只看到「現在減 10 秒」:剛發出的請求可能還沒寫 RESULT,留到下一輪連同結果一起看
+SCAN_MAX = 6 * 3600      # 最多往回看多久(看門狗停過很久時,log show 一次掃太多)
+SCAN_TIMEOUT = 120
+_MSGID = re.compile(r"msgID=([0-9.]+)")
+_RESPONSIBLE = re.compile(r"responsible=\{[^}]*?responsible_path=([^,}]+)")
+_SERVICE = re.compile(r"service=(\w+)")
+_AUTH = re.compile(r"authValue=(\d+)")
+# 信裡怎麼稱呼被擋的那一項(沒列的照 macOS 的名字寫)
+SERVICE_NAMES = {"kTCCServiceSystemPolicyAllFiles": "完整磁碟取用權限保護的資料夾",
+                 "kTCCServiceFileProviderDomain": "OneDrive／雲端硬碟管理的檔案"}
 
 
 def claude_path(cfg: Config) -> str:
@@ -123,6 +141,53 @@ def warm(cfg: Config, path: str) -> str:
         subprocess.run(["launchctl", "bootout", f"{domain}/{LABEL}"], capture_output=True)
 
 
+def parse_hits(text: str, path: str) -> list[tuple[str, str]]:
+    """從 tccd 的 log 挑出「負責程式是 path、沒被允許」的權限請求,回傳 [(時間, 權限項目)]。
+    只認 responsible_path(負責程式),不認 accessing(碰檔案的那個):從已授權的 python 叫 claude,
+    accessing 是 claude、responsible 是 python,那不算碰壁。"""
+    attr: dict[str, str] = {}
+    service: dict[str, str] = {}
+    allowed: set[str] = set()
+    for line in text.splitlines():
+        m = _MSGID.search(line)
+        if not m:
+            continue
+        mid = m.group(1)
+        if "AUTHREQ_ATTRIBUTION" in line:
+            r = _RESPONSIBLE.search(line)
+            if r and r.group(1).strip() == path:
+                attr[mid] = line[:19]
+        elif "AUTHREQ_CTX" in line:
+            sv = _SERVICE.search(line)
+            if sv:
+                service[mid] = sv.group(1)
+        elif "AUTHREQ_RESULT" in line:
+            a = _AUTH.search(line)
+            if a and int(a.group(1)) == GRANTED:
+                allowed.add(mid)
+    return [(ts, service.get(mid, "?")) for mid, ts in attr.items() if mid not in allowed]
+
+
+def hits(path: str, since: float, until: float) -> list[tuple[str, str]]:
+    """這段時間(本機時間)tccd 記下的碰壁。`log show` 失敗丟例外(看門狗只記 log、不推進掃描位置)。"""
+    fmt = "%Y-%m-%d %H:%M:%S"
+    r = subprocess.run(["/usr/bin/log", "show", "--style", "compact", "--predicate", LOG_PREDICATE,
+                        "--start", time.strftime(fmt, time.localtime(since)),
+                        "--end", time.strftime(fmt, time.localtime(until))],
+                       capture_output=True, text=True, errors="replace", timeout=SCAN_TIMEOUT)
+    if r.returncode:
+        raise RuntimeError(f"log show 失敗:{(r.stderr or r.stdout).strip()[:200]}")
+    return parse_hits(r.stdout, path)
+
+
+def describe(found: list[tuple[str, str]]) -> str:
+    """碰壁紀錄寫成信裡的一段(最多列 5 筆)。"""
+    lines = [f"- {ts}:{SERVICE_NAMES.get(sv, sv)}" for ts, sv in found[:5]]
+    if len(found) > 5:
+        lines.append(f"- ……另外還有 {len(found) - 5} 次")
+    return "\n".join(lines)
+
+
 def _read(p: Path) -> str:
     try:
         return p.read_text(encoding="utf-8", errors="replace")
@@ -135,7 +200,7 @@ def open_pane() -> None:
     subprocess.run(["open", PANE_URL], capture_output=True, timeout=60)
 
 
-def mail_body(path: str, listed: bool) -> str:
+def mail_body(path: str, listed: bool, found: str = "") -> str:
     version = Path(path).parent.name
     find = (f"2. 清單裡找 **claude**,把這一筆的開關打開(清單裡可能有好幾個 claude:滑鼠停在上面看路徑,"
             f"要打開的是版本 {version} 這一個):\n   {path}"
@@ -143,15 +208,18 @@ def mail_body(path: str, listed: bool) -> str:
             f"2. 清單裡沒有新版的 claude(看門狗試過讓它自己出現,沒成功):按清單下方的「+」,"
             f"在選檔案的視窗按 Command+Shift+G、貼上下面這個路徑、按「打開」,再把開關打開:\n   {path}")
     return "\n".join([
-        f"Claude Code 升到新版({version})了。macOS 的權限綁在執行檔的路徑上,新版是新的路徑,"
-        "要重新打開「完整磁碟取用權限」;打開之前,Claude Code 的背景工作階段碰到 OneDrive、Google 雲端硬碟、"
-        "iCloud 會跳視窗或讀不到。wiki-feeder 自己收件、攝入不受影響(用的是另外授權的 python)。",
+        f"Claude Code 的背景工作階段被 macOS 擋下了:新版({version})還沒打開「完整磁碟取用權限」"
+        "(權限綁在執行檔的路徑上,每升一版就是新的路徑)。打開之前,背景工作階段碰到 OneDrive、Google 雲端硬碟、"
+        "iCloud 會跳沒人看得到的視窗或讀不到。wiki-feeder 自己收件、攝入不受影響(用的是另外授權的 python);"
+        "從 Windows ssh 進來開的 Claude Code 也不受影響。",
+        "",
+        "## 被擋的紀錄(macOS 權限服務 tccd 的 log)",
+        found or "(沒有細節)",
         "",
         "## 需要你做的事(要在 Mac 的畫面上做:到 Mac 前面,或從 Windows 用 VNC 連螢幕共享)",
         "1. 系統設定 → 隱私權與安全性 → 完整磁碟取用權限(看門狗已經試著在 Mac 畫面上打開這一頁;沒停在這頁就照這個路徑點進去)",
         find,
         "3. 會問 Mac 的登入密碼",
         "",
-        "做完不用回信:看門狗每 3 分鐘看一次,看到打開了會寄 ✅。還沒打開之前每天提醒一封。",
-        "舊版的 claude(路徑裡版本號比較舊的)可以選起來按「−」刪掉,不刪也沒關係。",
+        "做完不用回信:看門狗每 3 分鐘看一次,看到打開了會寄 ✅。還沒打開之前每天提醒一封。",        "舊版的 claude(路徑裡版本號比較舊的)可以選起來按「−」刪掉,不刪也沒關係。",
     ])

@@ -43,12 +43,13 @@ import re
 import shlex
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from . import gitsync, glossary, toolgaps
+from . import gitsync, glossary, rulewatch, toolgaps
 from .collect import _alert, _forget_alerts, heartbeat, run_lock
 from .config import LEGACY_DISCARD, LEGACY_PENDING, Config, RepoConfig
 from .doc2md import SIDECAR_EXT
@@ -58,6 +59,7 @@ from .mover import pick_names, suffixed
 from .office import DUMPERS, LEGACY
 from .osplat import WINDOWS
 from .proc import NET_TIMEOUT, run_net
+from .svgpreview import available as svg_preview_available
 
 log = logging.getLogger(__name__)
 
@@ -136,12 +138,17 @@ _PROMPT ="""本次為 wiki-feeder 自動攝入:無人值守,沒有人可以回�
    - Excel 明細分組加總(幾百筆明細要編「專案 × 用途」這種交叉表、或依某一欄小計):`{tools} sheet-sums "<Excel 的完整路徑>" --sheet <第幾張> --rows <欄號> [--cols <欄號>] --value <欄號> --from <資料第一列>`——印出分組加總的 Markdown 表與總計、哪些列沒算進去。先只給路徑跑一次,它會列出工作表與前幾列,照著找欄號(A、B…)。可以讀原件樹與轉寫快取裡的 .xls／.xlsx／.xlsm(郵件附件在快取的 .assets/ 裡)。表上的名稱是原件原文,寫進頁面照本庫規則轉繁體;總計要跟原件自己的合計對過。以前幾期有這種表的頁,這一期也要編,不要寫進 unverified
    - 單頁的 commit 歷史:`{tools} page-history <頁面路徑>`;commit message 含某個關鍵字的:`{tools} page-history --grep <關鍵字>`(都是一個 commit 一行)
    - 某個 commit 的完整訊息與動到哪些檔:`{tools} commit-detail <commit 雜湊>`;commit 完要確認自己 commit 了什麼用 `{tools} commit-detail HEAD`
-{handout_line}{readme_line}   - 放圖片(本庫〈圖片管理〉):`{tools} add-image <原件或轉寫快取裡的圖> "Wiki_Pages/<群組>/images/<頁名>/<檔名>.jpg"`——.png／.webp／.gif 轉成 .jpg、.jpg／.jpeg 原樣放進去,不覆蓋既有的圖(換檔名)。只收原件樹與轉寫快取裡的圖;含個資的圖照本庫規則不放
+{handout_line}{readme_line}{svg_line}   - 放圖片(本庫〈圖片管理〉):`{tools} add-image <原件或轉寫快取裡的圖> "Wiki_Pages/<群組>/images/<頁名>/<檔名>.jpg"`——.png／.webp／.gif 轉成 .jpg、.jpg／.jpeg 原樣放進去,不覆蓋既有的圖(換檔名)。只收原件樹與轉寫快取裡的圖;含個資的圖照本庫規則不放
    本庫規則要你改之前先查 git 的,照規則用上面的指令查。commit 前對這次改過的每一頁跑一次 check-pages。這幾個指令做不到的檢查用 Grep／Read,再做不到的在 commit message 註明「未驗」,**同時一項一句寫進回報的 unverified**(格式「哪一項檢查:為什麼做不到」,同一種檢查每次用同樣的說法,例如「同名 docx 未重產:要執行本庫 tools/ 的腳本」;全都驗了就填空陣列)——使用者靠它知道還缺哪些指令,不要省略;**只寫權限做不到的**,你判斷不必做的(不適用、內容太少不回填、本庫規則說留待日後)不寫。要看自己改了什麼用 git status 與 Read。**Bash 一次只打一條指令,不要用 `&&`、`;`、`|` 串接**——串接裡只要有一段沒放行(例如 git diff),整條都被擋下;暫存了什麼用 `git status --short`、commit 了什麼用 commit-detail HEAD。git 指令直接打 `git add`／`git commit`／`git status`(工作目錄就是本庫),**不要加 `-C <路徑>`**——會被權限擋下。除了要 commit 的頁面與上面幾個指令產生的講義、圖片、群組 README,**不得在庫裡建立任何檔案**(暫存檔、檢查腳本都不行)——commit 後庫裡留有任何沒 commit 的檔,程式會判成 STOP、停下所有攝入等人處理。**不得修改 tools/ 與 .claude/ 底下的任何檔**(動到也會 STOP)。
 {glossary_rule}完成後回報:建了或擴充了哪些頁(repo、路徑、每頁一句)、群組、待確認事項、一句摘要。
 """
 
 
+# 兩庫規則 2026-12-05／06 要每次攝入畫 SVG、commit 前轉成 PNG 逐張看;只有 macOS 有 qlmanage(svgpreview.py)
+_SVG_LINE = ("   - 看示意圖(本庫規則說 commit 前把 SVG 轉成 PNG 逐張看):`{tools} svg-preview \"<.svg 的完整路徑>\"`"
+             "——驗過內容後轉成 PNG 放進暫存資料夾、印出 PNG 的路徑,再用 Read 打開看;收本庫{stage_where}"
+             " Wiki_Pages/ 底下 images/<頁名>/ 裡的 .svg,一次一張。示意圖只准畫圖形與文字(不嵌圖片、外部連結、程式),"
+             "擋下就照它說的改。**不要打 qlmanage、rsvg-convert 這類轉檔指令**(會被權限擋下)\n")
 _HANDOUT_LINE = ("   - 重產講義(本庫規則說改了有 handouts/ 講義的頁要重產):`{tools} make-handout"
                  + ' --src "Wiki_Pages/<群組>/<頁>.md" --out "handouts/<頁>.md" [--drop-source] [--no-urls] [--drop <章節,…>] [--drop-alert <關鍵字,…>] [--embed-images]`——跑的是本庫 origin 上那一版的 tools/make_handout.py。參數照舊講義的樣子給:它會印出與舊講義的差異,新冒出來源列、外部網址或對內章節,就是少給了參數,補上再跑一次;判斷不了就寫進 unverified' + "\n")
 _README_LINE = ("   - 重產群組 README(本庫規則說動到 index.md 就重跑 tools/make_group_readme.py):`{tools} group-readme`"
@@ -160,9 +167,13 @@ _COMMIT_MANAGED = ("**不要 git add、不要 git commit**(會被權限擋下):�
                    "「攝入:<原件檔名>——一句摘要」。只能改 Wiki_Pages/ 底下的檔(與下面第 7 條的名詞校正表),"
                    "動到別處程式不 commit、停下所有攝入等人。"
                    "**不要打 `git show`、`git log`、`git diff`(含 `--stat`)**——會被權限擋下。")
-_BACKFILL_RULE = ("\n   **回填個人 WIKI 照本庫規則做,但只寫在副本裡**:個人 WIKI 的頁面副本在 {stage}(那個庫自己的規則是 {stage}/CLAUDE.md,照它建頁、改頁、登錄它的 index.md;它寫的相對路徑(例如「先讀 memory/…」)一律從 {stage} 算起,**不是本庫的同名檔**,{stage}/memory/ 只讀、不要改)。只能新增或修改 {stage}/Wiki_Pages/ 底下的 .md(知識圖譜/ 除外),不刪檔、不改名、不大幅刪減既有內容;它規則裡「動到 index 就重產各群組 README.md」那一步由程式寫回時代做,不要改 README、也不必跑它的腳本(不算沒驗);副本不是 git 庫,不要在那裡 commit——程式驗證後替你寫回個人 WIKI、commit 並推送,commit message 照個人 WIKI 的 CLAUDE.md 格式寫進回報的 wiki_commit_message(沒回填就填空字串)。回填的頁面與 commit message 都**不得提到本庫{forbidden}**:只寫去除內部細節後可攜的通用知識;寫不出來就不回填。commit message 連「沒有回填本庫」這種交代也不要寫(個人 WIKI 規則要你寫回填到哪一頁,這裡不適用);提到這些字的行程式會整行刪掉。")
+_BACKFILL_RULE = ("\n   **回填個人 WIKI 照本庫規則做,但只寫在副本裡**:個人 WIKI 的頁面副本在 {stage}(那個庫自己的規則是 {stage}/CLAUDE.md,照它建頁、改頁、登錄它的 index.md;它寫的相對路徑(例如「先讀 memory/…」)一律從 {stage} 算起,**不是本庫的同名檔**,{stage}/memory/ 只讀、不要改)。只能新增或修改 {stage}/Wiki_Pages/ 底下的 .md,與它規則要畫的 .svg 示意圖(只能放在頁面專屬的 images/<頁名>/ 裡;知識圖譜/ 除外),不刪檔、不改名、不大幅刪減既有內容;{svg_check};它規則裡「動到 index 就重產各群組 README.md」那一步由程式寫回時代做,不要改 README、也不必跑它的腳本(不算沒驗);副本不是 git 庫,不要在那裡 commit——程式驗證後替你寫回個人 WIKI、commit 並推送,commit message 照個人 WIKI 的 CLAUDE.md 格式寫進回報的 wiki_commit_message(沒回填就填空字串)。回填的頁面與 commit message 都**不得提到本庫{forbidden}**:只寫去除內部細節後可攜的通用知識;寫不出來就不回填。commit message 連「沒有回填本庫」這種交代也不要寫(個人 WIKI 規則要你寫回填到哪一頁,這裡不適用);提到這些字的行程式會整行刪掉。")
 # 歸屬判斷(有個人庫時才有):拿不準一律公事——公事判成個人,公司內容就進了個人庫、公事庫也查不到;
 # 個人判成公事只是事後要搬(使用者 2026-10-26)
+# 回填規則裡「SVG 轉 PNG 逐張看」怎麼做:有 svg-preview(macOS)就用它,沒有就讀原始碼、寫進 unverified
+_SVG_CHECK = "它規則裡「commit 前把 SVG 轉成 PNG 逐張看」用第 6 條的 svg-preview 做(路徑寫完整的 {stage}/Wiki_Pages/…)"
+_SVG_CHECK_NONE = ("它規則裡「commit 前把 SVG 轉成 PNG 逐張看」做不到(轉檔指令不開放),不要試,用 Read 讀過 .svg 原始碼核對文字與座標,"
+                   "寫進回報的 unverified「SVG 未轉 PNG 檢視:轉檔指令不開放」")
 _SCOPE_RULE = ("\n   **歸屬:先判斷這份該攝入本庫,還是只進個人 WIKI**,寫進回報的 scope。上面說的「跟本庫主題沒有直接關係」"
                "(股東、關係企業、外部活動、同業、主管機關、工作上用得到的知識)仍算公事,scope 填 company。只有**明顯跟公司與工作"
                "無關的純個人內容**(例如個人收聽的勵志或心靈影音、健康、嗜好、私人理財、家庭生活)才填 personal;"
@@ -197,11 +208,13 @@ PROMPT_LANG = {
 PAGE_TOOLS = ("page-history", "commit-detail", "check-pages", "table-sums")
 # 寫檔的(filetools.py):只寫公事庫的 handouts/、頁面的 images/ 與 Wiki_Pages/ 的群組 README、index.md
 FILE_TOOLS = ("make-handout", "add-image", "group-readme")
+# 把自繪的 .svg 示意圖轉成 PNG 放進暫存資料夾(svgpreview.py,只有 macOS):不寫任何庫
+SVG_TOOLS = ("svg-preview",)
 # 不讀檔、不用設定檔的純計算(段落裡的佔比驗算)
 CALC_TOOLS = ("share-check",)
 # 讀 Excel 明細分組加總(office.py):只讀原件樹與轉寫快取
 SHEET_TOOLS = ("sheet-sums",)
-INGEST_TOOLS = ("office-dump", *PAGE_TOOLS, *CALC_TOOLS, *SHEET_TOOLS, *FILE_TOOLS)
+INGEST_TOOLS = ("office-dump", *PAGE_TOOLS, *CALC_TOOLS, *SHEET_TOOLS, *FILE_TOOLS, *SVG_TOOLS)
 
 
 class IngestError(Exception):
@@ -868,12 +881,18 @@ def ingest(cfg: Config) -> IngestReport:
                     report.alerts += glossary.refresh(cfg)
                 except Exception as e:  # noqa: BLE001 —— 對照表出錯不影響攝入
                     log.warning(L("名詞對照表沒更新:%s"), e)
+            # 兩庫規則異動:在鎖裡 fetch,免得跟下一輪攝入前的 fetch 撞在一起、讓那輪「pull 失敗」略過
+            try:
+                rulewatch.check(cfg, time.time())
+            except Exception as e:  # noqa: BLE001 —— 規則異動提醒出錯不影響攝入
+                log.warning(L("知識庫規則異動沒查成:%s"), e)
     try:
         prune_md_cache(cfg)
     except Exception as e:  # noqa: BLE001 —— 清快取失敗不影響攝入
         log.warning(L("清轉寫快取失敗:%s"), e)
     new = [m for m in report.alerts if _alert(cfg, m)]
-    if report.outcomes or new:
+    # 只有規則異動也寄一封:要在下一筆攝入撞上新規則之前就讓人知道(使用者 2026-12-06)
+    if report.outcomes or new or rulewatch.pending(cfg):
         try:
             # 摘要只列 24 小時內第一次出現的警示(推送一直失敗這類,不必每分鐘報一次)
             post_summary(cfg, IngestReport(report.outcomes, new))
@@ -1262,8 +1281,13 @@ def _prompt(target: RepoConfig, raw: Path, side: dict, user_text: str, groups: l
     tools = shlex.join(tools_cmd)
     commit_rule = (_COMMIT_MANAGED.format(tools=tools) if target.managed else _COMMIT_SELF.format(tools=tools)
                    + (_COMMIT_SCRATCH.format(scratch=scratch) if scratch is not None else ""))
-    backfill_rule = (_BACKFILL_RULE.format(stage=stage, forbidden="".join(f"、{w}" for w in forbidden))
+    # PNG 放在暫存資料夾:代管 git 的庫(§5.13)沒有給暫存資料夾,LLM 讀不到,就不列
+    svg_ok = bool(tools_cmd) and scratch is not None and svg_preview_available()
+    backfill_rule = (_BACKFILL_RULE.format(stage=stage, forbidden="".join(f"、{w}" for w in forbidden),
+                                           svg_check=(_SVG_CHECK.format(stage=stage) if svg_ok else _SVG_CHECK_NONE))
                      if stage is not None else "")
+    svg_line = (_SVG_LINE.format(tools=tools, stage_where="與個人 WIKI 副本" if stage is not None else "")
+                if svg_ok else "")
     page_checks = (" wikilink [[…]]、來源路徑的磁碟前綴" if target.managed else
                    "本庫規則列的 grep 健檢:wikilink、H2 禁用字元、錨點大寫、跨群組清單項的顯示文字、相關連結的 type label、"
                    "來源路徑的磁碟前綴、index.md 摘要超過 400 字;"
@@ -1284,7 +1308,7 @@ def _prompt(target: RepoConfig, raw: Path, side: dict, user_text: str, groups: l
     return _PROMPT.format(raw_rel=raw_rel, raw_abs=raw, group_rule=group_rule, dest_rel=dest_rel,
                           raw_root=target.raw_root.name, suffix=raw.suffix,
                           text_line=text_line, meta=meta_txt, user_sidecar=user, tools=tools,
-                          commit_rule=commit_rule, backfill_rule=backfill_rule, handout_line=handout_line, readme_line=readme_line, page_checks=page_checks,
+                          commit_rule=commit_rule, backfill_rule=backfill_rule, handout_line=handout_line, readme_line=readme_line, svg_line=svg_line, page_checks=page_checks,
                           stage_check=stage_check, pending=pending, discard=discard,
                           scope_rule=(_SCOPE_RULE.format(groups="、".join(personal[1] or []), raw=personal[0])
                                       if scoped and personal else ""),
@@ -1680,6 +1704,20 @@ def _forced_personal(side: dict) -> bool:
 # 回填只准動這些:Wiki_Pages/ 底下的 .md,知識圖譜/ 除外(腳本與 hook 產生的圖檔都在那裡)
 BACKFILL_ROOT = "Wiki_Pages/"
 BACKFILL_DENY = ("Wiki_Pages/知識圖譜/",)
+# 另收頁面專屬圖片資料夾 images/<頁名>/ 裡的自繪示意圖:個人庫規則 2026-12-05／06 改成「每次攝入同一次畫 SVG」,
+# 只收 .md 的話判成純個人的文章、書、Podcast 每筆都被退回(2026-12-06 一筆連三次、停止重試)。
+# 個人庫的 pre-commit hook 只處理暫存的 .md,不讀也不執行 .svg;svg 是文字,照樣過 UTF-8、禁字、刪減檢查
+BACKFILL_IMAGE_EXT = ".svg"
+
+
+def backfill_path_ok(rel: str) -> bool:
+    """回填准不准寫這個檔(相對於個人庫根目錄、/ 分隔)。"""
+    if not rel.startswith(BACKFILL_ROOT) or rel.startswith(BACKFILL_DENY):
+        return False
+    if rel.endswith(".md"):
+        return True
+    parts = rel.split("/")
+    return rel.endswith(BACKFILL_IMAGE_EXT) and len(parts) >= 4 and parts[-3] == "images"
 # 副本另外放個人庫的 memory/ 給 claude 讀、不准改(改了就被上面的範圍擋下):個人庫 CLAUDE.md 有「寫綠界之前先讀
 # memory/…」這類指路,副本沒有它就讀不到(2026-10-30 FWIKI 那邊的 session 查出來)
 STAGE_READ_ONLY = "memory"
@@ -1707,7 +1745,9 @@ def prepare_scratch(cfg: Config) -> Path:
 
 
 def prepare_stage(cfg: Config) -> tuple[Path, dict[str, bytes]]:
-    """每一筆攝入前重建個人庫副本:CLAUDE.md、Wiki_Pages/ 與 memory/ 底下所有 .md。回傳 (副本目錄, 相對路徑 → 內容)。"""
+    """每一筆攝入前重建個人庫副本:CLAUDE.md、Wiki_Pages/ 與 memory/ 底下所有 .md,與回填准寫的既有 .svg。
+    回傳 (副本目錄, 相對路徑 → 內容)。既有的 svg 也放進來:不在快照裡的話,同名新圖會被當成新增、直接蓋掉真檔,
+    commit 失敗退回時還會被當成這次新建的檔刪掉。"""
     import shutil
     wiki = cfg.repo(cfg.backfill_repo).repo_dir
     stage = cfg.wiki_stage_dir
@@ -1715,7 +1755,9 @@ def prepare_stage(cfg: Config) -> tuple[Path, dict[str, bytes]]:
         shutil.rmtree(stage)
     stage.mkdir(parents=True)
     snap: dict[str, bytes] = {}
-    for src in [wiki / "CLAUDE.md", *sorted((wiki / "Wiki_Pages").rglob("*.md")),
+    svgs = [p for p in sorted((wiki / "Wiki_Pages").rglob("*" + BACKFILL_IMAGE_EXT))
+            if backfill_path_ok(p.relative_to(wiki).as_posix())]
+    for src in [wiki / "CLAUDE.md", *sorted((wiki / "Wiki_Pages").rglob("*.md")), *svgs,
                 *sorted((wiki / STAGE_READ_ONLY).rglob("*.md"))]:
         if not src.is_file() or src.is_symlink():
             continue
@@ -1745,8 +1787,8 @@ def _backfill_problems(wiki: Path, stage: Path, snap: dict[str, bytes],
         data = p.read_bytes()
         if snap.get(rel) == data:
             continue
-        if not rel.startswith(BACKFILL_ROOT) or not rel.endswith(".md") or rel.startswith(BACKFILL_DENY):
-            problems.append(f"{rel}(只准新增或修改 Wiki_Pages/ 底下的 .md,知識圖譜/ 除外)")
+        if not backfill_path_ok(rel):
+            problems.append(f"{rel}(只准新增或修改 Wiki_Pages/ 底下的 .md 與 images/<頁名>/ 裡的 .svg,知識圖譜/ 除外)")
             continue
         changed[rel] = data
     problems += [f"{rel}(刪掉了)" for rel in sorted(set(snap) - seen)]
@@ -1856,6 +1898,8 @@ def _backfill_page_notes(name: str, changed: dict[str, bytes], snap: dict[str, b
     from .pagetools import new_problems
     found = []
     for rel, data in changed.items():
+        if not rel.endswith(".md"):
+            continue   # 示意圖不是頁面
         old = snap[rel].decode("utf-8", "replace") if rel in snap else ""
         found += [f"頁面檢查:{name} {rel} 第 {n} 行{kind}" for n, kind, _ in
                   new_problems(old, data.decode("utf-8", "replace"), rel, personal=True, raw=raw)]
@@ -2085,7 +2129,7 @@ def _mail_summary(cfg: Config, report: IngestReport, when: datetime, body: str) 
 
     st = [o.status for o in report.outcomes]
     counts = {L("攝入"): st.count("done"), L("捨棄候選"): st.count("discarded"), L("失敗"): st.count("failed")}
-    parts = [f"{k} {v}" for k, v in counts.items() if v] or [L("警示")]
+    parts = [f"{k} {v}" for k, v in counts.items() if v] or [L("警示") if report.alerts else L("知識庫規則異動")]
     subject = L("wiki-feeder 攝入摘要 {time}:{parts}", time=f"{when:%m/%d %H:%M}", parts=L("、").join(parts))
     if report.alerts:
         # 卡住(停止重試、STOP、doc2md 跑不起來、收件匣讀不到)要人處理:主旨一眼看得出來。
@@ -2119,6 +2163,9 @@ def post_summary(cfg: Config, report: IngestReport, when: datetime | None = None
     groups = glossary.new_groups(cfg)
     if groups:
         body += "\n\n" + "\n".join(glossary.summary_lines(cfg, groups))
+    rules = rulewatch.pending(cfg)
+    if rules:
+        body += "\n\n" + "\n".join(rulewatch.summary_lines(cfg, rules))
     try:
         _archive_summary(cfg, when, body)
     except OSError as e:
@@ -2128,6 +2175,8 @@ def post_summary(cfg: Config, report: IngestReport, when: datetime | None = None
         toolgaps.mark_reported(cfg, when)
     if groups and sent is not False:
         glossary.mark_notified(cfg, groups)
+    if rules and sent is not False:
+        rulewatch.mark_notified(cfg)
     if sent is False:
         # 信沒寄到:警示撤銷「已報」,下一輪再報。本機留底不算報過——沒有人會去看;不撤的話
         # 24 小時內都不會再報,使用者完全不知道(2026-10-05 審查)。沒設定寄信(None)不撤:

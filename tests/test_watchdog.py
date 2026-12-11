@@ -6,6 +6,7 @@ import os
 import sys
 import time
 from dataclasses import replace
+from datetime import datetime
 
 import pytest
 
@@ -353,6 +354,36 @@ def test_same_problem_twice_goes_to_the_human(env, dev, monkeypatch):
     assert len(calls.agent) == 1
     assert [s[:1] for s, _ in calls.mail] == ["🛑", "🛑"]
     assert "不再自動修" in calls.mail[1][1]
+
+
+def _stop_at(c, t):
+    stamp = datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")
+    c.ingest_stop_path.write_text(json.dumps({"時間": stamp, "檔案": "x", "原因": "STOP:怪事"}, ensure_ascii=False))
+
+
+def test_same_stop_still_waiting_is_not_called_happened_again(env, dev, monkeypatch):
+    """2026-12-10 實例:修理看過、這種要人確認才 resume;下一輪 STOP 還是同一個,信不可寫「這次又發生」。"""
+    c = replace(env["cfg"], repair_repo=dev)
+    c.ingest_stop_path.parent.mkdir(parents=True, exist_ok=True)
+    _stop_at(c, time.time() - 60)
+    calls = Calls()
+    monkeypatch.setattr(repair, "run_agent", _agent(calls))
+    repair.tick(c, _deps(c, calls))
+    repair.tick(c, _deps(c, calls))
+    assert len(calls.agent) == 1 and len(calls.mail) == 2
+    assert "還在等你" in calls.mail[1][1] and "又發生" not in calls.mail[1][1]
+
+
+def test_new_stop_after_a_repair_is_happened_again(env, dev, monkeypatch):
+    c = replace(env["cfg"], repair_repo=dev)
+    c.ingest_stop_path.parent.mkdir(parents=True, exist_ok=True)
+    _stop_at(c, time.time() - 60)
+    calls = Calls()
+    monkeypatch.setattr(repair, "run_agent", _agent(calls))
+    repair.tick(c, _deps(c, calls))
+    _stop_at(c, time.time() + 60)              # 修理之後才停的:真的又發生
+    repair.tick(c, _deps(c, calls))
+    assert len(calls.agent) == 1 and "這次又發生" in calls.mail[1][1]
 
 
 def test_daily_cap(env, dev, monkeypatch):

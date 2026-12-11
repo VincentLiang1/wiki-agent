@@ -188,9 +188,12 @@ class Config:
     # Claude Code 換版時看門狗自動跑攝入權限實測(permprobe,§6.6;使用者 2026-11-23)。會花錢(一次約 US$0.01),
     # 只在使用者本人的設定(owner_mac.py)打開,朋友的預設關
     permprobe: bool = False
-    # Claude Code 升版後看門狗提醒打開新版的完整磁碟取用權限(claude_fda,§7.7;使用者 2026-11-28)。
+    # 新版 Claude Code 的背景工作階段被擋(沒打開完整磁碟取用權限)時看門狗寄信提醒(claude_fda,§7.7;使用者 2026-11-28、12-04)。
     # 綁使用者自己的 Mac(Homebrew 裝的 claude、launchd、系統 TCC 資料庫),朋友的預設關
     claude_fda: bool = False
+    # 兩庫 CLAUDE.md 有新 commit 就在下一封摘要信提醒 wiki-feeder 的限制可能要跟著改(rulewatch.py,§7.1;使用者 2026-12-06)。
+    # 提醒的是改 wiki-feeder 本身,只在使用者本人的設定(owner_mac.py)打開,朋友的預設關
+    rules_watch: bool = False
     collect_hung_after: float = 1800    # 一個收件匣做超過這麼久算卡住(第一次 clone FUTURES 上限 1800 秒)
     # CPU／記憶體被佔著不放:連續幾次檢查(每 3 分鐘)都超過門檻才算,只查原因、寄信
     resource_cpu_pct: float = 70        # ps 的 %CPU(一顆核心 = 100);使用者 2026-10-05 定 70%
@@ -409,6 +412,10 @@ class Config:
         # 個人庫頁面的副本:攝入的 claude 只寫這裡(不是 git 庫、沒有 hook),程式驗證後才寫回個人庫並 commit。
         # 個人庫的 pre-commit hook 會執行庫裡的 python 腳本,claude 改得到真的個人庫就等於能跑任意程式
         return self.state_dir / "wiki-stage"
+
+    @property
+    def rules_watch_path(self) -> Path:
+        return self.state_dir / "rules_watch.json"   # 兩庫 CLAUDE.md 上次看到的 commit、還沒在信裡提過的異動
 
     @property
     def ingest_scratch_dir(self) -> Path:

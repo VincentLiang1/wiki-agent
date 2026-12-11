@@ -12,6 +12,8 @@
 - Offline AI drafts the meeting notes
 - Share with colleagues, or hand to ChatGPT or Claude
 
+Download: [iPhone (App Store)](https://apps.apple.com/tw/app/id6824144336) · [Android (Google Play)](https://play.google.com/store/apps/details?id=tw.vli.scribe2md)
+
 ## Level 2: Add Notetaker Desktop
 
 - Record online meetings, transcribe existing audio

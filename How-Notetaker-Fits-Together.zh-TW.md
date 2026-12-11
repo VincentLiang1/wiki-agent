@@ -12,6 +12,8 @@
 - 不上網 AI 整理成會議紀錄草稿
 - 分享給同事,或交給 ChatGPT、Claude
 
+下載:[iPhone(App Store)](https://apps.apple.com/tw/app/id6824144336)、[Android(Google Play)](https://play.google.com/store/apps/details?id=tw.vli.scribe2md)。
+
 ## 第 2 層:加上電腦版
 
 - 在電腦上錄線上會議、轉現成錄音

@@ -160,6 +160,7 @@ class Deps:
     claude_path: Callable[[Config], str] | None = None             # claude 實際的執行檔;None = 不看升版後的權限(測試、非 Mac)
     fda_value: Callable[[str], int | None] | None = None           # 它在「完整磁碟取用權限」清單裡的開關(claude_fda.fda_value)
     fda_warm: Callable[[Config, str], str] | None = None           # 讓它進清單(claude_fda.warm,叫一次 haiku)
+    fda_hits: Callable[[str, float, float], list[tuple[str, str]]] | None = None   # 這段時間它碰壁的紀錄(claude_fda.hits)
     open_pane: Callable[[], None] | None = None                    # 在 Mac 畫面上打開那一頁設定
     now: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
@@ -288,7 +289,8 @@ def default_deps() -> Deps:
     mac_only: dict[str, Any] = ({"brctl_status": brctl_status, "bird_running": bird_running, "net_id": net_id,
                                  "fp_evaluate": _fp_evaluate, "open_finder": _open_finder,
                                  "claude_path": claude_fda.claude_path, "fda_value": claude_fda.fda_value,
-                                 "fda_warm": claude_fda.warm, "open_pane": claude_fda.open_pane}
+                                 "fda_warm": claude_fda.warm, "fda_hits": claude_fda.hits,
+                                 "open_pane": claude_fda.open_pane}
                                 if sys.platform == "darwin" else {})
     return Deps(online=_online, deploy=_deploy, resume=_resume, mail=_mail, agents_check=agents_not_loaded,
                 icloud_synced=icloud_synced, restart_bird=_restart_bird, vp_kick=_vp_kick, vp_download=_vp_download,
@@ -343,13 +345,16 @@ def _check_permprobe(cfg: Config, deps: Deps, now: float) -> str:
     return act
 
 
-FDA_SUBJECT = "Claude Code 升版了,請打開新版的完整磁碟取用權限"
+FDA_SUBJECT = "Claude Code 背景工作階段被擋,請打開新版的完整磁碟取用權限"
+FDA_CURSOR = "_scanned"   # claude_fda.json 頂層:tccd 的 log 掃到哪裡(不放在每個路徑底下)
 
 
 def _check_claude_fda(cfg: Config, deps: Deps, now: float) -> str:
-    """Claude Code 升版後的完整磁碟取用權限(使用者 2026-11-28,§7.7):新路徑沒打開 → 讓它進清單、
-    在 Mac 畫面上打開設定頁(各一次)、每天寄一封 🛑;打開了寄一封 ✅。只管 claude 這一個程式。"""
-    if not cfg.claude_fda or deps.claude_path is None or deps.fda_value is None or deps.fda_warm is None:
+    """Claude Code 升版後的完整磁碟取用權限(§7.7):**只在背景工作階段真的碰壁時才找人**(使用者 2026-12-04,
+    取代 11-28 的「一升版就提醒」)。新路徑沒打開 → 讀 tccd 的 log 看有沒有權限請求算在它頭上、沒被允許;
+    碰壁過才讓它進清單、在 Mac 畫面上打開設定頁(各一次)、每天寄一封 🛑 直到打開;寄過 🛑 的打開了寄一封 ✅。"""
+    if not cfg.claude_fda or deps.claude_path is None or deps.fda_value is None or deps.fda_warm is None \
+            or deps.fda_hits is None:
         return ""
     path = deps.claude_path(cfg)
     if not path:
@@ -358,10 +363,10 @@ def _check_claude_fda(cfg: Config, deps: Deps, now: float) -> str:
     e = state.get(path) or {}
     v = deps.fda_value(path)
     if v == claude_fda.GRANTED:
-        if e and not e.get("ok"):
+        if e.get("mailed") and not e.get("ok"):
             try:
                 deps.mail(cfg, f"✅ wiki-feeder｜新版 Claude Code 的完整磁碟取用權限打開了({Path(path).parent.name})",
-                          f"看到了,{path} 已經打開。下次 Claude Code 升版,看門狗會再寄信提醒。")
+                          f"看到了,{path} 已經打開。之後升版,背景工作階段又被擋才會再寄信。")
             except Exception as ex:  # noqa: BLE001 —— 寄不出去下一輪再寄(不記成已寄)
                 log.error("權限打開的通知寄不出去:%s", ex)
                 return "granted"
@@ -371,6 +376,22 @@ def _check_claude_fda(cfg: Config, deps: Deps, now: float) -> str:
         return "granted"
     if e.get("ok"):
         e = {}   # 打開過又被關掉:當成新的一次
+    until = now - claude_fda.SCAN_MARGIN
+    cursor = state.get(FDA_CURSOR)
+    if not isinstance(cursor, (int, float)):
+        cursor = until   # 第一次:從現在開始看,不回頭算舊的(含 11-28 做法自己讓新版進清單的那一次)
+    since = max(float(cursor), until - claude_fda.SCAN_MAX)
+    if until > since:
+        found = deps.fda_hits(path, since, until)   # 讀不到 log 就丟例外:不推進掃描位置,下一輪重看
+        if found and not e.get("hit"):
+            e["hit"] = claude_fda.describe(found)
+            log.info("新版 claude 的背景工作階段碰壁(%s):%s", path, " ".join(e["hit"].split()))
+    state[FDA_CURSOR] = until
+    if not e.get("hit"):
+        if e:
+            state[path] = e
+        claude_fda.save(cfg, state)
+        return "quiet"
     if v is None and int(e.get("warms", 0)) < claude_fda.MAX_WARMS \
             and now - float(e.get("warmed", 0)) >= claude_fda.WARM_GAP:
         try:
@@ -379,6 +400,8 @@ def _check_claude_fda(cfg: Config, deps: Deps, now: float) -> str:
             note = f"{type(ex).__name__}: {ex}"
         e.update(warms=int(e.get("warms", 0)) + 1, warmed=now)
         log.info("讓新版 claude 進完整磁碟取用權限的清單(%s):%s", path, note)
+        # warm 自己碰受保護的資料夾也會記成碰壁:掃描位置跳過它跑的這段,下一輪不重算
+        state[FDA_CURSOR] = max(until, deps.now() - claude_fda.SCAN_MARGIN)
         v = deps.fda_value(path)
         if v == claude_fda.GRANTED:
             state[path] = e
@@ -390,9 +413,11 @@ def _check_claude_fda(cfg: Config, deps: Deps, now: float) -> str:
         except Exception:  # noqa: BLE001 —— 打不開設定頁信裡照樣寫怎麼走
             log.exception("打開完整磁碟取用權限的設定頁失敗")
         e["pane"] = now
+    e["mailed"] = True   # 有寄(或今天已寄過)🛑 才在打開時寄 ✅;寄不出去下一輪 _escalate 會再試
     state[path] = e
     claude_fda.save(cfg, state)
-    _escalate(cfg, deps, now, f"claude-fda:{path}", FDA_SUBJECT, claude_fda.mail_body(path, listed=v is not None))
+    _escalate(cfg, deps, now, f"claude-fda:{path}", FDA_SUBJECT,
+              claude_fda.mail_body(path, listed=v is not None, found=str(e["hit"])))
     return "waiting"
 
 
@@ -917,9 +942,14 @@ def _round(cfg: Config, deps: Deps, now: float) -> str:
     fresh = [p for p in problems if p.key not in tried]
     for p in repeat:
         h = tried[p.key]
-        _escalate(cfg, deps, now, p.key, p.title,
-                  f"{p.title}\n\n{p.detail}\n\n這個問題 {_day(h['time'])} 已經自動處理過一次"
-                  f"({h.get('summary', '')}),這次又發生,不再自動修,需要你看一下。"
+        # 修理前就在的那個 STOP 還沒解除(修理看過、但這種要人確認才 resume):不是「又發生」(2026-12-10 實例)
+        if p.since is not None and p.since <= h["time"]:
+            tail = (f"{datetime.fromtimestamp(h['time']):%m-%d %H:%M} 自動修理看過這次停住"
+                    f"({h.get('summary', '')}),這種要你確認後才能 resume,還在等你。")
+        else:
+            tail = (f"這個問題 {_day(h['time'])} 已經自動處理過一次"
+                    f"({h.get('summary', '')}),這次又發生,不再自動修,需要你看一下。")
+        _escalate(cfg, deps, now, p.key, p.title, f"{p.title}\n\n{p.detail}\n\n{tail}"
                   + (f"\n\n{VP_BRIDGE_HUMAN}" if p.kind == "vpbridge" else ""))
     if not fresh:
         return "都是修過又再發生的問題,已寄信找人"

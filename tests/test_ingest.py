@@ -246,6 +246,34 @@ def test_prompt_says_dump_works_on_other_originals_too(env, tmp_path):
     assert "office-dump" not in _prompt(target, raw, {"轉寫": {}}, "", ["群組"], (), tmp_path)   # 沒有工具指令就不提
 
 
+def test_prompt_offers_svg_preview_where_qlmanage_exists(env, tmp_path, monkeypatch):
+    """兩庫規則 2026-12-05／06 要每次攝入畫 SVG、commit 前轉成 PNG 逐張看:打 qlmanage 被擋,每筆都記「SVG 未轉 PNG 檢視」。
+    有 svg-preview(macOS)就叫它用,回填規則也改指過去;沒有(Windows)就照舊讀原始碼、寫進 unverified。"""
+    from wiki_feeder import ingest as ing
+    target = env["cfg"].repo(env["cfg"].target_repo)
+    raw = target.raw_root / "_待處理" / "影片筆記.md"
+    tools = ("/x/uv", "run", "wiki-feeder")
+    stage = tmp_path / "wiki-stage"
+
+    scratch = tmp_path / "ingest-tmp"
+
+    monkeypatch.setattr(ing, "svg_preview_available", lambda: True)
+    prompt = ing._prompt(target, raw, {"轉寫": {}}, "", ["群組"], tools, stage, scratch=scratch)
+    assert '/x/uv run wiki-feeder svg-preview "<.svg 的完整路徑>"' in prompt
+    assert "收本庫與個人 WIKI 副本 Wiki_Pages/" in prompt
+    assert f"用第 6 條的 svg-preview 做(路徑寫完整的 {stage}/Wiki_Pages/…)" in prompt
+    assert "轉檔指令不開放" not in prompt
+    assert "收本庫 Wiki_Pages/" in ing._prompt(target, raw, {"轉寫": {}}, "", ["群組"], tools, None, scratch=scratch)
+    assert "svg-preview" not in ing._prompt(target, raw, {"轉寫": {}}, "", ["群組"], (), stage, scratch=scratch)
+    # 代管 git 的庫沒有暫存資料夾:PNG 讀不到,不列
+    assert "svg-preview" not in ing._prompt(target, raw, {"轉寫": {}}, "", ["群組"], tools, stage)
+
+    monkeypatch.setattr(ing, "svg_preview_available", lambda: False)
+    prompt = ing._prompt(target, raw, {"轉寫": {}}, "", ["群組"], tools, stage, scratch=scratch)
+    assert "svg-preview" not in prompt
+    assert "SVG 未轉 PNG 檢視:轉檔指令不開放" in prompt
+
+
 def test_prompt_tells_claude_whether_an_identical_original_exists(env, monkeypatch):
     """2026-11-30 攝入想用 shasum 確認是不是同一份、被權限擋下:程式本來就有整個原件樹的雜湊,比好寫進提示。"""
     seen = []
@@ -1465,7 +1493,7 @@ def test_git_history_and_page_checks_are_allowed_one_command_at_a_time(env, monk
     tools = [a for a in allowed if a.startswith("Bash(/x/python")]
     assert tools == [f"Bash(/x/python -P -m wiki_feeder {t}:*)"
                      for t in ("office-dump", "page-history", "commit-detail", "check-pages", "table-sums",
-                               "share-check", "sheet-sums", "make-handout", "add-image", "group-readme")]
+                               "share-check", "sheet-sums", "make-handout", "add-image", "group-readme", "svg-preview")]
     assert not any(a.startswith(("Bash(git log", "Bash(git show", "Bash(git diff")) for a in allowed)
     for t in ("check-pages <頁面路徑>", "page-history <頁面路徑>", "page-history --grep", "commit-detail <commit 雜湊>",
               "table-sums <頁面路徑>", "share-check [--total <分母>]", "sheet-sums \"<", "commit-detail HEAD", "make-handout --src", "add-image <", "group-readme`"):
@@ -1987,6 +2015,9 @@ def test_forbidden_words_in_wiki_commit_message_are_dropped_not_refused(env, mon
     pytest.param("graph", "知識圖譜/ 除外", id="graph"),
     pytest.param("nonmd", "只准新增或修改", id="nonmd"),
     pytest.param("memory", "只准新增或修改", id="memory"),
+    pytest.param("svg_leak", "提到「甲公司」", id="svg_leak"),
+    pytest.param("svg_graph", "知識圖譜/ 除外", id="svg_graph"),
+    pytest.param("svg_loose", "只准新增或修改", id="svg_loose"),
     pytest.param("delete", "刪掉了", id="delete"),
     pytest.param("cut", "大量刪減既有內容", id="cut"),
 ])
@@ -2014,6 +2045,29 @@ def test_bad_backfill_is_not_written_but_fwiki_ingest_completes(env, monkeypatch
     kept = list(c.wiki_refused_dir.rglob("通用知識.md"))
     assert kept and "通用知識" in kept[0].read_text(encoding="utf-8")       # 改動沒丟,留給人看
     assert "回填個人 WIKI 沒寫進去" in _summary(env)
+
+
+def test_personal_ingest_with_svg_diagram_is_written_back(env, monkeypatch):
+    """個人庫規則要每次攝入畫 SVG 示意圖(2026-12-06):images/<頁名>/ 裡的 .svg 跟頁面一起寫回、commit;
+    以前只收 .md,判成純個人的那筆連三次被退回、停止重試。既有的圖也放進副本:同名新圖不會被當成新增。"""
+    c = env["cfg"]
+    old_svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>舊圖</text></svg>\n'
+    _wiki_seed(env, {"CLAUDE.md": "# 個人庫規則\n", "Wiki_Pages/images/舊頁/舊圖.svg": old_svg})
+    monkeypatch.setenv("FAKE_CLAUDE_STAGE", "svg")
+    monkeypatch.setenv("FAKE_CLAUDE_SCOPE", "personal")
+    _feed(env, "v.txt", b"vvv")
+
+    r = ingest(c)
+
+    (o,) = r.outcomes
+    assert o.status == "done", o.error
+    assert not o.notes, o.notes
+    w_remote = env["f_remote"].parent / "WIKI.git"
+    assert "<text>流程</text>" in git("show", "master:Wiki_Pages/images/通用知識/流程.svg", cwd=w_remote)
+    assert "images/通用知識/流程.svg" in git("show", "master:Wiki_Pages/通用知識.md", cwd=w_remote)
+    assert git("show", "master:Wiki_Pages/images/舊頁/舊圖.svg", cwd=w_remote) == old_svg
+    assert (c.wiki_stage_dir / "Wiki_Pages" / "images" / "舊頁" / "舊圖.svg").read_text(encoding="utf-8") == old_svg
+    assert not git("status", "--porcelain", cwd=_wiki(env))
 
 
 def test_stage_is_rebuilt_from_wiki_for_every_ingest(env, monkeypatch):

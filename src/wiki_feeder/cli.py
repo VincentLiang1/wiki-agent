@@ -14,7 +14,7 @@ from pathlib import Path
 from .collect import build_inboxes, collect, deploy_guard
 from .config import INTAKE, Config, ConfigError
 from .convert import convert
-from .ingest import FILE_TOOLS, PAGE_TOOLS, SHEET_TOOLS, IngestReport, ingest, post_summary
+from .ingest import FILE_TOOLS, PAGE_TOOLS, SHEET_TOOLS, SVG_TOOLS, IngestReport, ingest, post_summary
 from .i18n import L, detect, set_lang
 from .ledger import Ledger
 from .osplat import WINDOWS, fill_missing_std_streams, hide_child_consoles
@@ -150,6 +150,8 @@ def main(argv: list[str] | None = None, cfg: Config | None = None) -> int:
     ai.add_argument("src")
     ai.add_argument("dest", help=L("Wiki_Pages/<群組>/images/<頁名>/<檔名>.jpg"))
     sub.add_parser("group-readme", help=L("用公事庫 origin 那一版的 tools/make_group_readme.py 從 index.md 重產各群組的 README.md(攝入時用)"))
+    sv = sub.add_parser("svg-preview", help=L("把知識庫 images/<頁名>/ 裡的 .svg 示意圖驗過內容後轉成 PNG,放進攝入的暫存資料夾(攝入時看圖用,只有 macOS)"))
+    sv.add_argument("path", help=L(".svg 的完整路徑"))
     tg = sub.add_parser("tool-gaps", help=L("攝入工具缺口:近幾天被權限擋下的指令、claude 回報做不到的檢查"))
     tg.add_argument("--days", type=int, default=7)
     tg.add_argument("--ignore", metavar=L("關鍵字"), help=L("確定不做:含這個關鍵字的缺口不再出現在摘要信的提醒"))
@@ -213,6 +215,19 @@ def main(argv: list[str] | None = None, cfg: Config | None = None) -> int:
                 print(group_readme(target.repo_dir, target.branch))
             else:
                 print(add_image(target.repo_dir, [target.raw_root, cfg.md_cache], args.src, args.dest))
+        except PageToolError as e:
+            print(L("失敗:{e}", e=e))
+            return 1
+        return 0
+    if args.cmd in SVG_TOOLS:
+        # 攝入的 claude 看自己畫的示意圖:只收兩庫(與個人庫副本)的 images/<頁名>/*.svg,PNG 只寫進暫存資料夾
+        from .pagetools import PageToolError
+        from .svgpreview import svg_preview
+        libs = [cfg.repo(cfg.target_repo).repo_dir]
+        if cfg.has_backfill:
+            libs += [cfg.wiki_stage_dir, cfg.repo(cfg.backfill_repo).repo_dir]
+        try:
+            print(svg_preview(libs, cfg.ingest_scratch_dir, args.path))
         except PageToolError as e:
             print(L("失敗:{e}", e=e))
             return 1

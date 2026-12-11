@@ -23,7 +23,9 @@ FAKE_CLAUDE_DIRTY  不管哪種模式,最後都留下 暫存.txt(例如 backfill
 FAKE_CLAUDE_STAGE  正常攝入之外(off:什麼都不改),照公事庫規則回填到個人 WIKI 的副本(提示裡給的路徑):
                     new 新增一頁通用知識、leak 新增的頁提到 甲公司(測試設定的回填禁字)、script 改知識圖譜/ 的腳本、graph 改知識圖譜/ 的 .md、
                     nonmd 新增一個 .txt、delete 刪掉副本裡的 index.md、cut 把副本裡的 長頁.md 刪到剩 5 行、
-                    bold 新增的頁有一處 CJK 粗體失效、memory 照個人 WIKI 規則在副本的 memory/ 記一則
+                    bold 新增的頁有一處 CJK 粗體失效、memory 照個人 WIKI 規則在副本的 memory/ 記一則、
+                    svg 另畫一張示意圖放 images/通用知識/、svg_leak 圖裡提到 甲公司、svg_graph 圖放在 知識圖譜/ 底下、
+                    svg_loose 圖直接放在 Wiki_Pages/ 底下(不在 images/<頁名>/ 裡)
 FAKE_CLAUDE_BREAK_WIKI_REMOTE  把個人 WIKI 的 origin 指到不存在的地方(回填寫回後推不上去)
 FAKE_CLAUDE_SHRINK  同一個 commit 裡順手改既有的 Wiki_Pages/大頁.md:cut 刪到剩 10 行、rewrite 整頁改寫成
                     75 行(淨刪 25 行、佔原檔 25%)、mv 原封不動改名成 搬走.md、rm 整個 git rm 掉 index.md
@@ -178,6 +180,15 @@ if stage_mode:
         (pages / "知識圖譜" / "_typed_graph.md").write_text("# 圖\n", encoding="utf-8")
     elif stage_mode == "nonmd":
         (pages / "筆記.txt").write_text("x", encoding="utf-8")
+    elif stage_mode.startswith("svg"):   # 個人庫規則要每次攝入畫 SVG 示意圖(2026-12-06)
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100%"><rect fill="#fff"/><text>流程</text></svg>\n'
+        where = {"svg": pages / "images" / "通用知識" / "流程.svg",
+                 "svg_leak": pages / "images" / "通用知識" / "流程.svg",
+                 "svg_graph": pages / "知識圖譜" / "images" / "通用知識" / "流程.svg",
+                 "svg_loose": pages / "流程.svg"}[stage_mode]
+        where.parent.mkdir(parents=True, exist_ok=True)
+        where.write_text(svg.replace("流程", "甲公司流程") if stage_mode == "svg_leak" else svg, encoding="utf-8")
+        body += "\n![流程](images/通用知識/流程.svg)\n"
     elif stage_mode == "memory":
         (stage / "memory").mkdir(parents=True, exist_ok=True)
         (stage / "memory" / "新記憶.md").write_text("# 記一則\n", encoding="utf-8")
