@@ -1,5 +1,13 @@
 [
  {
+  "source": "0b3f874",
+  "date": "2026-12-11",
+  "needs_human": false,
+  "zh-Hant": "- 內部調整:放了說明用的 App Store、Google Play 商店徽章圖,你的電腦沒有變化\n- 不必做任何事",
+  "zh-Hans": "- 内部调整:放了说明用的 App Store、Google Play 商店徽章图,你的电脑没有变化\n- 不必做任何事",
+  "en": "- Internal change: added App Store and Google Play badge images for the docs; nothing changes on your computer\n- Nothing to do"
+ },
+ {
   "source": "561d1b9",
   "date": "2026-12-11",
   "needs_human": false,
