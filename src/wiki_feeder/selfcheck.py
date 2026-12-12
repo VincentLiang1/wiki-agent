@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 
 from . import doc2md
 from .config import Config
@@ -25,7 +24,6 @@ OK, BAD = "可用", "不可用"
 ITEMS = ("claude", "mail", "git", "doc2md")   # launchd.py 要看到這四項都「可用」才算過
 CLAUDE_TIMEOUT = 120
 GIT_TIMEOUT = 60
-VERSION_TIMEOUT = 30
 VERSION_FILE = "claude-version.txt"
 # 最便宜的模型、最短的提示、不給任何工具;cwd 放執行狀態目錄(沒有專案的 CLAUDE.md 要讀)。2026-11-14 實測一次約 US$0.002。
 # 提示走 stdin:`--tools` 收好幾個值,提示放在它後面會被當成工具名吃掉(實測報「Input must be provided」)
@@ -64,13 +62,10 @@ def check_claude(cfg: Config) -> tuple[bool, str]:
 
 def claude_version(cfg: Config) -> tuple[str, str]:
     """回傳(這次的版本, 上次記的版本);問不到版本回空字串、不寫檔。"""
+    from .permprobe import current_version   # permprobe import ingest,放這裡跟其他 import 一樣不繞圈
     path = cfg.state_dir / VERSION_FILE
     old = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
-    try:
-        r = subprocess.run([*cfg.claude_cmd, "--version"], capture_output=True, text=True, timeout=VERSION_TIMEOUT)
-    except (OSError, subprocess.SubprocessError):
-        return "", old
-    new = (r.stdout or "").strip().splitlines()[0].strip() if r.returncode == 0 and (r.stdout or "").strip() else ""
+    new = current_version(cfg)
     if new and new != old:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(new + "\n", encoding="utf-8")

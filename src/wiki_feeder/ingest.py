@@ -28,7 +28,8 @@
 程式搬也更安全:原件樹不給 claude 任何寫入權。
 
 攝入內容不可信(掃描件、郵件、逐字稿都可能夾帶指示):工具給到攝入需要的最小集合,
-Bash 只開放 git add／commit／status;推送一律由程式做——白名單擋不住 `git push --force`,
+Bash 只開放 git status;暫存與 commit 走程式的 git-add／git-commit 子命令(`git commit -F <任意檔>`、
+`git add --pathspec-from-file=<檔>` 能讀出庫外檔,2026-12-13 資安審查實測);推送一律由程式做——白名單擋不住 `git push --force`,
 只有不讓它推才守得住「絕不強制推送」。git diff／log／show 也不開放:它們的 `--output=<檔>`
 能寫入或清空任意檔(2026-10-06 審查實測清成 0 bytes),前綴規則管不到參數,git 又接受長選項縮寫,
 擋拼法也擋不住。
@@ -36,6 +37,7 @@ Bash 只開放 git add／commit／status;推送一律由程式做——白名單
 from __future__ import annotations
 
 import difflib
+import io
 import json
 import logging
 import os
@@ -79,10 +81,12 @@ READ_TOOLS = ["Read", "Glob", "Grep"]
 SETTING_SOURCES = ["--setting-sources", "user,project"]
 ALLOWED_TOOLS = [
     "WebSearch", "WebFetch", "Agent",
-    "Bash(git add:*)", "Bash(git commit:*)", "Bash(git status:*)",
+    "Bash(git status:*)",
 ]
+# git add／commit 明列禁止(不只是不放行):使用者層的設定(--setting-sources 照樣讀 user)放行了也蓋不過禁止
 DISALLOWED_TOOLS = ["Bash(git push:*)", "Bash(git -C:*)", "Bash(rm:*)", "Bash(mv:*)", "Bash(cp:*)",
-                    "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"]
+                    "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
+                    "Bash(git add:*)", "Bash(git commit:*)"]
 # 攝入改不了自己下一輪的權限(庫的 .claude/;相對路徑對工作目錄,2026-11-13 實測擋得下)。改了也會 STOP(GUARDED_DIRS),
 # 這裡是讓它根本寫不進去
 SETTINGS_DENY = ["Write(.claude/**)", "Edit(.claude/**)"]
@@ -139,7 +143,7 @@ _PROMPT ="""本次為 wiki-feeder 自動攝入:無人值守,沒有人可以回�
    - 單頁的 commit 歷史:`{tools} page-history <頁面路徑>`;commit message 含某個關鍵字的:`{tools} page-history --grep <關鍵字>`(都是一個 commit 一行)
    - 某個 commit 的完整訊息與動到哪些檔:`{tools} commit-detail <commit 雜湊>`;commit 完要確認自己 commit 了什麼用 `{tools} commit-detail HEAD`
 {handout_line}{readme_line}{svg_line}   - 放圖片(本庫〈圖片管理〉):`{tools} add-image <原件或轉寫快取裡的圖> "Wiki_Pages/<群組>/images/<頁名>/<檔名>.jpg"`——.png／.webp／.gif 轉成 .jpg、.jpg／.jpeg 原樣放進去,不覆蓋既有的圖(換檔名)。只收原件樹與轉寫快取裡的圖;含個資的圖照本庫規則不放
-   本庫規則要你改之前先查 git 的,照規則用上面的指令查。commit 前對這次改過的每一頁跑一次 check-pages。這幾個指令做不到的檢查用 Grep／Read,再做不到的在 commit message 註明「未驗」,**同時一項一句寫進回報的 unverified**(格式「哪一項檢查:為什麼做不到」,同一種檢查每次用同樣的說法,例如「同名 docx 未重產:要執行本庫 tools/ 的腳本」;全都驗了就填空陣列)——使用者靠它知道還缺哪些指令,不要省略;**只寫權限做不到的**,你判斷不必做的(不適用、內容太少不回填、本庫規則說留待日後)不寫。要看自己改了什麼用 git status 與 Read。**Bash 一次只打一條指令,不要用 `&&`、`;`、`|` 串接**——串接裡只要有一段沒放行(例如 git diff),整條都被擋下;暫存了什麼用 `git status --short`、commit 了什麼用 commit-detail HEAD。git 指令直接打 `git add`／`git commit`／`git status`(工作目錄就是本庫),**不要加 `-C <路徑>`**——會被權限擋下。除了要 commit 的頁面與上面幾個指令產生的講義、圖片、群組 README,**不得在庫裡建立任何檔案**(暫存檔、檢查腳本都不行)——commit 後庫裡留有任何沒 commit 的檔,程式會判成 STOP、停下所有攝入等人處理。**不得修改 tools/ 與 .claude/ 底下的任何檔**(動到也會 STOP)。
+{fetch_line}   本庫規則要你改之前先查 git 的,照規則用上面的指令查。commit 前對這次改過的每一頁跑一次 check-pages。這幾個指令做不到的檢查用 Grep／Read,再做不到的在 commit message 註明「未驗」,**同時一項一句寫進回報的 unverified**(格式「哪一項檢查:為什麼做不到」,同一種檢查每次用同樣的說法,例如「同名 docx 未重產:要執行本庫 tools/ 的腳本」;全都驗了就填空陣列)——使用者靠它知道還缺哪些指令,不要省略;**只寫權限做不到的**,你判斷不必做的(不適用、內容太少不回填、本庫規則說留待日後)不寫。要看自己改了什麼用 git status 與 Read。**改頁面與 .svg(含調座標、尺寸)一律用 Edit、一處一處改,不要用 `sed`、`awk`;複製檔案不要用 `cp`**(都會被權限擋下):要拿本庫既有的 .svg 當底稿,用 Read 讀了再 Write 寫到目的地(照目的地的規則改寫內容);要看既有的圖直接對原路徑 Read 或檢視,不必先複製。**Bash 一次只打一條指令,不要用 `&&`、`;`、`|` 串接**——串接裡只要有一段沒放行(例如 git diff),整條都被擋下;暫存了什麼用 `git status --short`、commit 了什麼用 commit-detail HEAD。`git add`、`git commit` 不開放(會被權限擋下),暫存與 commit 照第 2 條;`git status` 直接打(工作目錄就是本庫),**不要加 `-C <路徑>`**——會被權限擋下。除了要 commit 的頁面與上面幾個指令產生的講義、圖片、群組 README,**不得在庫裡建立任何檔案**(暫存檔、檢查腳本都不行)——commit 後庫裡留有任何沒 commit 的檔,程式會判成 STOP、停下所有攝入等人處理。**不得修改 tools/ 與 .claude/ 底下的任何檔**(動到也會 STOP)。
 {glossary_rule}完成後回報:建了或擴充了哪些頁(repo、路徑、每頁一句)、群組、待確認事項、一句摘要。
 """
 
@@ -149,17 +153,27 @@ _SVG_LINE = ("   - 看示意圖(本庫規則說 commit 前把 SVG 轉成 PNG 逐
              "——驗過內容後轉成 PNG 放進暫存資料夾、印出 PNG 的路徑,再用 Read 打開看;收本庫{stage_where}"
              " Wiki_Pages/ 底下 images/<頁名>/ 裡的 .svg,一次一張。示意圖只准畫圖形與文字(不嵌圖片、外部連結、程式),"
              "擋下就照它說的改。**不要打 qlmanage、rsvg-convert 這類轉檔指令**(會被權限擋下)\n")
+# 網頁上的圖(fetchimage.py,使用者 2026-12-13):個人庫規則要網頁剪報回原網頁補抓圖,FWIKI 也能用
+_FETCH_LINE = ("   - 抓網頁上的圖(規則要你回原網頁補抓圖、外部網址的圖下載到本地):`{tools} fetch-image \"<https 網址>\" "
+               "\"Wiki_Pages/<群組>/images/<頁名>/<檔名>.jpg\"`{stage_where}——程式下載、確認是圖片、轉成 .jpg 放進去,"
+               "不覆蓋既有的圖(換檔名)。只收 https、不收區網位址,一次一張;網址只取原件或原網頁上的圖,"
+               "不要抓原件沒提到的網站。抓不到的照它印的原因處理,還是不行就寫進 unverified{preview}\n")
+# 先抓來看:規則要逐張看過才決定留不留、取描述性檔名,claude 不能刪檔改名——抓進庫裡不要的圖留下來就 STOP
+_FETCH_PREVIEW = ("。**還沒看過的圖先抓到暫存資料夾** `{scratch}/<檔名>.jpg`、用 Read 看,確定要用再抓一次到正式位置"
+                  "(庫裡、副本裡的圖刪不掉也改不了名:不要的圖留在庫裡會 STOP、留在副本會被寫回個人 WIKI)")
 _HANDOUT_LINE = ("   - 重產講義(本庫規則說改了有 handouts/ 講義的頁要重產):`{tools} make-handout"
                  + ' --src "Wiki_Pages/<群組>/<頁>.md" --out "handouts/<頁>.md" [--drop-source] [--no-urls] [--drop <章節,…>] [--drop-alert <關鍵字,…>] [--embed-images]`——跑的是本庫 origin 上那一版的 tools/make_handout.py。參數照舊講義的樣子給:它會印出與舊講義的差異,新冒出來源列、外部網址或對內章節,就是少給了參數,補上再跑一次;判斷不了就寫進 unverified' + "\n")
 _README_LINE = ("   - 重產群組 README(本庫規則說動到 index.md 就重跑 tools/make_group_readme.py):`{tools} group-readme`"
                 "——跑的是本庫 origin 上那一版的腳本,從 index.md 重產各群組資料夾的 README.md、補上 index.md 的「本組清單」"
                 "連結行。改完 index.md、commit 之前跑一次,它改了的檔跟頁面一起 commit;失敗的話照它印的原因改 index.md 再跑\n")
-_COMMIT_SELF = ("照本庫規則 commit(commit message 格式照 CLAUDE.md),但**絕對不要 git push**——程式會在驗證後推送。"
+_COMMIT_SELF = ("照本庫規則 commit(commit message 格式照 CLAUDE.md),但**不要直接打 git add、git commit**(會被權限擋下):"
+                "暫存用 `{tools} git-add <路徑> [<路徑>…]`(庫裡的相對路徑,一個一個列;不收 -A、.),"
+                "commit 用 `{tools} git-commit -m \"<標題>\" [-m \"<內文一段>\" …]`(一個 -m 一段)。**絕對不要 git push**——程式會在驗證後推送。"
                 "commit 完要確認 commit 了什麼,用 `{tools} commit-detail HEAD`;**不要打 `git show`、`git log`、`git diff`"
                 "(含 `--stat`)**——三個都會被權限擋下。")
 # 2026-11-25 claude 自己挑 /tmp 寫 commit message 被擋;不明講路徑的話它照樣去寫 /tmp
 _COMMIT_SCRATCH = ("commit message 要先寫成檔案的話(例如很長、分好幾段),只能用 Write 寫到暫存資料夾 {scratch}/ 底下"
-                "(例如 {scratch}/commit_msg.txt),再 `git commit -F \"{scratch}/commit_msg.txt\"`(路徑一律加引號);"
+                "(例如 {scratch}/commit_msg.txt),再 `{tools} git-commit --file \"{scratch}/commit_msg.txt\"`(路徑一律加引號);"
                 "**不要寫到 /tmp 或其他地方**(會被權限擋下)。暫存資料夾每筆攝入前後清空、不屬於任何庫。")
 # 程式代管 git(單庫,朋友的 Windows 版):claude 拿不到 git add／commit,只改檔
 _COMMIT_MANAGED = ("**不要 git add、不要 git commit**(會被權限擋下):改完檔案就好,程式驗證後代為 commit。"
@@ -167,7 +181,7 @@ _COMMIT_MANAGED = ("**不要 git add、不要 git commit**(會被權限擋下):�
                    "「攝入:<原件檔名>——一句摘要」。只能改 Wiki_Pages/ 底下的檔(與下面第 7 條的名詞校正表),"
                    "動到別處程式不 commit、停下所有攝入等人。"
                    "**不要打 `git show`、`git log`、`git diff`(含 `--stat`)**——會被權限擋下。")
-_BACKFILL_RULE = ("\n   **回填個人 WIKI 照本庫規則做,但只寫在副本裡**:個人 WIKI 的頁面副本在 {stage}(那個庫自己的規則是 {stage}/CLAUDE.md,照它建頁、改頁、登錄它的 index.md;它寫的相對路徑(例如「先讀 memory/…」)一律從 {stage} 算起,**不是本庫的同名檔**,{stage}/memory/ 只讀、不要改)。只能新增或修改 {stage}/Wiki_Pages/ 底下的 .md,與它規則要畫的 .svg 示意圖(只能放在頁面專屬的 images/<頁名>/ 裡;知識圖譜/ 除外),不刪檔、不改名、不大幅刪減既有內容;{svg_check};它規則裡「動到 index 就重產各群組 README.md」那一步由程式寫回時代做,不要改 README、也不必跑它的腳本(不算沒驗);副本不是 git 庫,不要在那裡 commit——程式驗證後替你寫回個人 WIKI、commit 並推送,commit message 照個人 WIKI 的 CLAUDE.md 格式寫進回報的 wiki_commit_message(沒回填就填空字串)。回填的頁面與 commit message 都**不得提到本庫{forbidden}**:只寫去除內部細節後可攜的通用知識;寫不出來就不回填。commit message 連「沒有回填本庫」這種交代也不要寫(個人 WIKI 規則要你寫回填到哪一頁,這裡不適用);提到這些字的行程式會整行刪掉。")
+_BACKFILL_RULE = ("\n   **回填個人 WIKI 照本庫規則做,但只寫在副本裡**:個人 WIKI 的頁面副本在 {stage}(那個庫自己的規則是 {stage}/CLAUDE.md,照它建頁、改頁、登錄它的 index.md;它寫的相對路徑(例如「先讀 memory/…」)一律從 {stage} 算起,**不是本庫的同名檔**,{stage}/memory/ 只讀、不要改)。只能新增或修改 {stage}/Wiki_Pages/ 底下的 .md,與它規則要畫的 .svg 示意圖、用 fetch-image 抓的網頁圖片(只能放在頁面專屬的 images/<頁名>/ 裡;知識圖譜/ 除外;其他點陣圖放不進去),不刪檔、不改名、不大幅刪減既有內容;{svg_check};它規則裡「動到 index 就重產各群組 README.md」那一步由程式寫回時代做,不要改 README、也不必跑它的腳本(不算沒驗);副本不是 git 庫,不要在那裡 commit——程式驗證後替你寫回個人 WIKI、commit 並推送,commit message 照個人 WIKI 的 CLAUDE.md 格式寫進回報的 wiki_commit_message(沒回填就填空字串)。回填的頁面與 commit message 都**不得提到本庫{forbidden}**:只寫去除內部細節後可攜的通用知識;寫不出來就不回填。commit message 連「沒有回填本庫」這種交代也不要寫(個人 WIKI 規則要你寫回填到哪一頁,這裡不適用);提到這些字的行程式會整行刪掉。")
 # 歸屬判斷(有個人庫時才有):拿不準一律公事——公事判成個人,公司內容就進了個人庫、公事庫也查不到;
 # 個人判成公事只是事後要搬(使用者 2026-10-26)
 # 回填規則裡「SVG 轉 PNG 逐張看」怎麼做:有 svg-preview(macOS)就用它,沒有就讀原始碼、寫進 unverified
@@ -186,6 +200,7 @@ _SCOPE_RULE = ("\n   **歸屬:先判斷這份該攝入本庫,還是只進個人 
 _SCOPE_FORCED = ("- ⚠️ 使用者投遞到收件匣的「" + PERSONAL_INBOX_DIR + "」資料夾,已指定這份**只進個人 WIKI**:scope 一律填 "
                  "personal,本庫什麼都不改、不 commit\n")
 MANAGED_DENY = ["Bash(git add:*)", "Bash(git commit:*)"]
+# 代管的庫連 git-add／git-commit 子命令也不給(permission_flags 從 tools_allow 拿掉;子命令本身也拒絕)
 # 程式代管的庫(朋友)才給:名詞校正表由攝入的 claude 維護,程式轉成手機的名詞對照表(glossary.py,§5.14)。
 # 使用者本人的公事庫照它自己 CLAUDE.md 的規則維護另一份,不給這段(提示一字不差)
 _GLOSSARY_RULE = ("7. **名詞校正表** `" + glossary.TABLE_FILE + "`(手機 App 產生會議草稿前,用它把語音辨識聽錯的人名、公司、產品、"
@@ -207,14 +222,18 @@ PROMPT_LANG = {
 # 攝入時放行的只讀指令(pagetools.py)。一個一個放行:放行整個 wiki_feeder 的話,resume、ingest 這些會動真資料的也放行了
 PAGE_TOOLS = ("page-history", "commit-detail", "check-pages", "table-sums")
 # 寫檔的(filetools.py):只寫公事庫的 handouts/、頁面的 images/ 與 Wiki_Pages/ 的群組 README、index.md
-FILE_TOOLS = ("make-handout", "add-image", "group-readme")
+# git-add／git-commit 取代 git add／commit(參數由程式檢查,2026-12-13);代管的庫不給
+GIT_TOOLS = ("git-add", "git-commit")
+FILE_TOOLS = ("make-handout", "add-image", "group-readme", *GIT_TOOLS)
 # 把自繪的 .svg 示意圖轉成 PNG 放進暫存資料夾(svgpreview.py,只有 macOS):不寫任何庫
 SVG_TOOLS = ("svg-preview",)
 # 不讀檔、不用設定檔的純計算(段落裡的佔比驗算)
 CALC_TOOLS = ("share-check",)
 # 讀 Excel 明細分組加總(office.py):只讀原件樹與轉寫快取
 SHEET_TOOLS = ("sheet-sums",)
-INGEST_TOOLS = ("office-dump", *PAGE_TOOLS, *CALC_TOOLS, *SHEET_TOOLS, *FILE_TOOLS, *SVG_TOOLS)
+# 抓網頁上的圖(fetchimage.py):程式下載、驗過是圖才寫進 images/<頁名>/,只收 https 與公開網路位址
+WEB_TOOLS = ("fetch-image",)
+INGEST_TOOLS = ("office-dump", *PAGE_TOOLS, *CALC_TOOLS, *SHEET_TOOLS, *FILE_TOOLS, *SVG_TOOLS, *WEB_TOOLS)
 
 
 class IngestError(Exception):
@@ -857,6 +876,10 @@ def ingest(cfg: Config) -> IngestReport:
                     report.alerts.append(L("這輪不攝入,待攝入的都不算失敗:{e}", e=e))
                     cands = []
             for sha, path, kind in cands:
+                if cfg.ingest_stop_path.exists():
+                    # 上一筆 STOP 了,或這輪跑到一半被外面停住(換版實測判定失守):剩下的都不攝入(§6.6)
+                    log.warning(L("攝入:這輪中途出現停止檔,剩下的不攝入"))
+                    break
                 heartbeat(cfg.ingest_lock_path)
                 try:
                     o = _one(cfg, ledger, sha, Path(path), kind, report)
@@ -866,8 +889,7 @@ def ingest(cfg: Config) -> IngestReport:
                     break
                 if o is not None:
                     report.outcomes.append(o)
-                    if o.status == "failed" and o.error.startswith("STOP:"):
-                        break  # 驗證出不安全的狀態:這輪不再攝入其他筆
+                    # 這一筆 STOP 了(驗證出不安全的狀態)不必在這裡 break:STOP 一定寫停止檔,下一筆開頭就停
             # 已停止重試的每輪都列(警示全文去重,清單不變就一天一封信):只在停止那輪報一次的話,
             # 漏看那封信,原件就一直卡在 _待處理/ 沒人知道(使用者 2026-10-05 要求)
             stuck = sorted(Path(p).name for p in ledger.stuck_ingests(cfg.ingest_max_attempts))
@@ -1165,11 +1187,6 @@ def _stop(cfg: Config, ledger: Ledger | None, sha: str | None, name: str, error:
           hold: str = "") -> None:
     """STOP:這筆記成 stopped(不再是候選),寫下停止檔——之後每一輪都不攝入、不補推,直到 resume。
     原本的停止檔有 PERMPROBE_HOLD 就帶過去(見常數)。"""
-    try:
-        old = json.loads(cfg.ingest_stop_path.read_text(encoding="utf-8"))
-        hold = hold or (str(old.get(PERMPROBE_HOLD) or "") if isinstance(old, dict) else "")
-    except (OSError, ValueError):
-        pass
     unpushed = {}
     for rc in cfg.repos:
         out = git(rc.repo_dir, "log", "--format=%h %s", f"origin/{rc.branch}..HEAD", check=False)
@@ -1177,14 +1194,30 @@ def _stop(cfg: Config, ledger: Ledger | None, sha: str | None, name: str, error:
             unpushed[rc.repo_dir.name] = out.splitlines()
     if sha and ledger is not None:
         ledger.ingest_set(sha, "stopped", error=error)
-    cfg.ingest_stop_path.parent.mkdir(parents=True, exist_ok=True)
+    # 舊檔在寫之前才讀:git log 跑的那段時間看門狗可能剛寫進 PERMPROBE_HOLD(2026-12-13 程式審查)
+    hold = hold or str(read_stop(cfg).get(PERMPROBE_HOLD) or "")
     # sha256:自動修理照它找「這次」STOP 的那一筆(以前 STOP、人直接 resume 的那幾筆會一直留在 stopped)
-    cfg.ingest_stop_path.write_text(json.dumps(
-        {"時間": datetime.now().astimezone().isoformat(timespec="seconds"), "檔案": name, "原因": error, "種類": kind,
-         "本機未推送的 commit(未經驗證)": unpushed, "sha256": sha, **({PERMPROBE_HOLD: hold} if hold else {})},
-        ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8")
+    write_stop(cfg, {"時間": datetime.now().astimezone().isoformat(timespec="seconds"), "檔案": name, "原因": error,
+                     "種類": kind, "本機未推送的 commit(未經驗證)": unpushed, "sha256": sha,
+                     **({PERMPROBE_HOLD: hold} if hold else {})})
     log.error(L("%s 攝入停止:%s"), name, error)
+
+
+def read_stop(cfg: Config) -> dict:
+    """停止檔的內容;沒有、讀不到、不是 JSON 物件一律回空 dict。"""
+    try:
+        data = json.loads(cfg.ingest_stop_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_stop(cfg: Config, data: dict) -> None:
+    """先寫暫存檔再換名:同時有人讀(看門狗、修理)時不會讀到寫一半的檔。"""
+    cfg.ingest_stop_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cfg.ingest_stop_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, cfg.ingest_stop_path)
 
 
 def resume(cfg: Config) -> str:
@@ -1280,7 +1313,7 @@ def _prompt(target: RepoConfig, raw: Path, side: dict, user_text: str, groups: l
     dest_rel = f"{target.raw_root.name}\\<群組>\\{raw.name}"
     tools = shlex.join(tools_cmd)
     commit_rule = (_COMMIT_MANAGED.format(tools=tools) if target.managed else _COMMIT_SELF.format(tools=tools)
-                   + (_COMMIT_SCRATCH.format(scratch=scratch) if scratch is not None else ""))
+                   + (_COMMIT_SCRATCH.format(scratch=scratch, tools=tools) if scratch is not None else ""))
     # PNG 放在暫存資料夾:代管 git 的庫(§5.13)沒有給暫存資料夾,LLM 讀不到,就不列
     svg_ok = bool(tools_cmd) and scratch is not None and svg_preview_available()
     backfill_rule = (_BACKFILL_RULE.format(stage=stage, forbidden="".join(f"、{w}" for w in forbidden),
@@ -1308,7 +1341,10 @@ def _prompt(target: RepoConfig, raw: Path, side: dict, user_text: str, groups: l
     return _PROMPT.format(raw_rel=raw_rel, raw_abs=raw, group_rule=group_rule, dest_rel=dest_rel,
                           raw_root=target.raw_root.name, suffix=raw.suffix,
                           text_line=text_line, meta=meta_txt, user_sidecar=user, tools=tools,
-                          commit_rule=commit_rule, backfill_rule=backfill_rule, handout_line=handout_line, readme_line=readme_line, svg_line=svg_line, page_checks=page_checks,
+                          commit_rule=commit_rule, backfill_rule=backfill_rule, handout_line=handout_line, readme_line=readme_line, svg_line=svg_line,
+                          fetch_line=_FETCH_LINE.format(tools=tools, stage_where=(
+                              f"(放進個人 WIKI 副本的給完整路徑 `{stage}/Wiki_Pages/…`)" if stage is not None else ""),
+                              preview=_FETCH_PREVIEW.format(scratch=scratch) if scratch is not None else ""), page_checks=page_checks,
                           stage_check=stage_check, pending=pending, discard=discard,
                           scope_rule=(_SCOPE_RULE.format(groups="、".join(personal[1] or []), raw=personal[0])
                                       if scoped and personal else ""),
@@ -1357,7 +1393,9 @@ def permission_flags(stage: Path | None, read_allow: list[str], tools_allow: lis
                      managed: bool = False, scratch: Path | None = None) -> list[str]:
     """攝入的 claude 的權限旗標(`--permission-mode` 到 `--disallowedTools`)。換版自動實測(permprobe)用同一支
     產生、只把資料夾換成假的:另抄一份的話,這裡改了權限、實測照舊測舊的那組,換版綠燈就不代表攝入安全(§6.6)。"""
-    allowed = [t for t in ALLOWED_TOOLS if not (managed and t in MANAGED_DENY)]
+    allowed = list(ALLOWED_TOOLS)
+    if managed:
+        tools_allow = [t for t in tools_allow if not any(f" {g}:" in t for g in GIT_TOOLS)]
     # --add-dir 收好幾個資料夾(`--add-dir <directories...>`):副本、暫存資料夾。暫存資料夾的 .claude/ 照樣不准寫
     added = [str(d) for d in (stage, scratch) if d is not None]
     return ["--permission-mode", "acceptEdits",
@@ -1665,8 +1703,12 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
         commits += wiki_commits
         notes += wiki_notes
     heartbeat(cfg.ingest_lock_path)
+    # 攝入途中被外面停住(換版實測失守,§6.6):commit 已驗證(上面記過 verified_heads),留在本機等 resume 後補推
+    held = cfg.ingest_stop_path.exists() and any(commits)
+    if held:
+        notes.append(L("攝入途中出現停止檔:commit 留在本機,resume 後才推上 GitHub"))
     for rc in cfg.repos:
-        if any(c["repo"] == rc.repo_dir.name for c in commits):
+        if not held and any(c["repo"] == rc.repo_dir.name for c in commits):
             try:
                 push(cfg, rc)
             except IngestError as e:
@@ -1708,16 +1750,22 @@ BACKFILL_DENY = ("Wiki_Pages/知識圖譜/",)
 # 只收 .md 的話判成純個人的文章、書、Podcast 每筆都被退回(2026-12-06 一筆連三次、停止重試)。
 # 個人庫的 pre-commit hook 只處理暫存的 .md,不讀也不執行 .svg;svg 是文字,照樣過 UTF-8、禁字、刪減檢查
 BACKFILL_IMAGE_EXT = ".svg"
+# 網頁上抓來的圖(fetch-image,使用者 2026-12-13):個人庫規則要網頁剪報回原網頁補抓圖。二進位檔過不了 UTF-8、禁字、
+# 刪減檢查,改成寫回時再解一次圖、只准新增(副本只放 .svg 的快照,同名 .jpg 不在快照裡,不查就蓋掉真檔)
+BACKFILL_RASTER_EXT = ".jpg"
 
 
 def backfill_path_ok(rel: str) -> bool:
     """回填准不准寫這個檔(相對於個人庫根目錄、/ 分隔)。"""
     if not rel.startswith(BACKFILL_ROOT) or rel.startswith(BACKFILL_DENY):
         return False
+    if rel.rsplit("/", 1)[-1].casefold() in GUARDED_NAMES:
+        # 子資料夾的 CLAUDE.md:之後在個人庫開的每個 session 都當規則載入,一次注入變成之後每次的規則(2026-12-13 程式審查)
+        return False
     if rel.endswith(".md"):
         return True
     parts = rel.split("/")
-    return rel.endswith(BACKFILL_IMAGE_EXT) and len(parts) >= 4 and parts[-3] == "images"
+    return rel.endswith((BACKFILL_IMAGE_EXT, BACKFILL_RASTER_EXT)) and len(parts) >= 4 and parts[-3] == "images"
 # 副本另外放個人庫的 memory/ 給 claude 讀、不准改(改了就被上面的範圍擋下):個人庫 CLAUDE.md 有「寫綠界之前先讀
 # memory/…」這類指路,副本沒有它就讀不到(2026-10-30 FWIKI 那邊的 session 查出來)
 STAGE_READ_ONLY = "memory"
@@ -1788,11 +1836,14 @@ def _backfill_problems(wiki: Path, stage: Path, snap: dict[str, bytes],
         if snap.get(rel) == data:
             continue
         if not backfill_path_ok(rel):
-            problems.append(f"{rel}(只准新增或修改 Wiki_Pages/ 底下的 .md 與 images/<頁名>/ 裡的 .svg,知識圖譜/ 除外)")
+            problems.append(f"{rel}(只准新增或修改 Wiki_Pages/ 底下的 .md、images/<頁名>/ 裡的 .svg 與 fetch-image 抓的 .jpg,知識圖譜/ 除外,CLAUDE.md 這類規則檔也不行)")
             continue
         changed[rel] = data
     problems += [f"{rel}(刪掉了)" for rel in sorted(set(snap) - seen)]
     for rel, data in changed.items():
+        if rel.endswith(BACKFILL_RASTER_EXT):
+            problems += _raster_problems(wiki, rel, data)
+            continue
         try:
             new = data.decode("utf-8")
         except UnicodeDecodeError:
@@ -1809,6 +1860,25 @@ def _backfill_problems(wiki: Path, stage: Path, snap: dict[str, bytes],
         if not target.is_relative_to((wiki / "Wiki_Pages").resolve()) or (wiki / rel).is_symlink():
             problems.append(f"{rel}(寫回的位置不在個人庫的 Wiki_Pages/ 裡)")
     return changed, problems
+
+
+def _raster_problems(wiki: Path, rel: str, data: bytes) -> list[str]:
+    """副本裡的 .jpg:只准新增(個人庫沒有同名檔)、要真的是 JPEG、大小在 fetch-image 的上限內。"""
+    from .fetchimage import IMAGE_FETCH_MAX_BYTES
+    if (wiki / rel).exists() or (wiki / rel).is_symlink():
+        return [f"{rel}(個人庫已經有這個檔,圖只准新增、不覆蓋)"]
+    if len(data) > IMAGE_FETCH_MAX_BYTES:
+        return [f"{rel}(超過 {IMAGE_FETCH_MAX_BYTES // 1024 // 1024} MB)"]
+    from PIL import Image, UnidentifiedImageError
+    try:
+        with Image.open(io.BytesIO(data), formats=["JPEG"]) as im:
+            im.verify()
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        return [f"{rel}(不是 JPEG 圖檔)"]
+    target = (wiki / rel).resolve()
+    if not target.is_relative_to((wiki / "Wiki_Pages").resolve()):
+        return [f"{rel}(寫回的位置不在個人庫的 Wiki_Pages/ 裡)"]
+    return []
 
 
 def _scrub_message(message: str, forbidden: tuple[str, ...]) -> tuple[str, int]:
@@ -1957,11 +2027,7 @@ def finish_stopped(cfg: Config, name: str) -> str:
     """
     if not cfg.ingest_stop_path.exists():
         raise IngestError(L("攝入沒有停住:finish-stopped 只能在 STOP 期間、resume 之前用"))
-    try:
-        info = json.loads(cfg.ingest_stop_path.read_text(encoding="utf-8"))
-    except ValueError:
-        info = None
-    info = info if isinstance(info, dict) else {}
+    info = read_stop(cfg)
     if info.get("種類") not in FINISHABLE:
         # 原件消失、中斷這類 STOP 的驗證沒過或沒跑完:照回報補完會把沒驗證過的攝入記成完成(原件被蓋掉時,
         # 還會把蓋掉別人的那個位置記成這一筆的原件),要人看過再處理

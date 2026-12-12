@@ -14,7 +14,7 @@ from pathlib import Path
 from .collect import build_inboxes, collect, deploy_guard
 from .config import INTAKE, Config, ConfigError
 from .convert import convert
-from .ingest import FILE_TOOLS, PAGE_TOOLS, SHEET_TOOLS, SVG_TOOLS, IngestReport, ingest, post_summary
+from .ingest import FILE_TOOLS, GIT_TOOLS, PAGE_TOOLS, SHEET_TOOLS, SVG_TOOLS, WEB_TOOLS, IngestReport, ingest, post_summary
 from .i18n import L, detect, set_lang
 from .ledger import Ledger
 from .osplat import WINDOWS, fill_missing_std_streams, hide_child_consoles
@@ -93,7 +93,7 @@ def _load_config(cfg: Config | None) -> tuple[Config | None, ConfigError | None]
 
 
 def main(argv: list[str] | None = None, cfg: Config | None = None) -> int:
-    # 先讀設定檔:--help 也要照設定檔的語言;讀不到的錯誤等確定不是 office-dump 才報
+    # 先讀設定檔:--help 也要照設定檔的語言;讀不到的錯誤等確定不是 share-check 才報
     cfg, cfg_error = _load_config(cfg)
     ap = argparse.ArgumentParser(prog="wiki-feeder")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -150,6 +150,14 @@ def main(argv: list[str] | None = None, cfg: Config | None = None) -> int:
     ai.add_argument("src")
     ai.add_argument("dest", help=L("Wiki_Pages/<群組>/images/<頁名>/<檔名>.jpg"))
     sub.add_parser("group-readme", help=L("用公事庫 origin 那一版的 tools/make_group_readme.py 從 index.md 重產各群組的 README.md(攝入時用)"))
+    ga = sub.add_parser("git-add", help=L("把公事庫裡的這幾個路徑加進 git 索引(攝入時用;取代 git add)"))
+    ga.add_argument("paths", nargs="+")
+    gc = sub.add_parser("git-commit", help=L("在公事庫 commit(攝入時用;取代 git commit):訊息用 -m 或暫存資料夾裡的 --file"))
+    gc.add_argument("-m", dest="message", action="append", default=[], help=L("commit message(可好幾個,一個一段)"))
+    gc.add_argument("--file", help=L("暫存資料夾裡的 commit message 檔的完整路徑"))
+    fi = sub.add_parser("fetch-image", help=L("把網頁上的一張圖(https)抓下來轉成 jpg,放進知識庫(或個人 WIKI 副本)頁面的 images/(攝入時用,不覆蓋)"))
+    fi.add_argument("url")
+    fi.add_argument("dest", help=L("Wiki_Pages/<群組>/images/<頁名>/<檔名>.jpg;個人 WIKI 副本給完整路徑"))
     sv = sub.add_parser("svg-preview", help=L("把知識庫 images/<頁名>/ 裡的 .svg 示意圖驗過內容後轉成 PNG,放進攝入的暫存資料夾(攝入時看圖用,只有 macOS)"))
     sv.add_argument("path", help=L(".svg 的完整路徑"))
     tg = sub.add_parser("tool-gaps", help=L("攝入工具缺口:近幾天被權限擋下的指令、claude 回報做不到的檢查"))
@@ -185,11 +193,6 @@ def main(argv: list[str] | None = None, cfg: Config | None = None) -> int:
             print(L("失敗:{e}", e=e))
             return 1
         return 0
-    if args.cmd == "office-dump":
-        from .office import dump
-        print(dump(Path(args.path)))
-        return 0
-
     if WINDOWS and not _utf8_mode():
         # 台灣的 Windows 預設 cp950:子行程輸出(中文 commit 訊息、路徑)會讀成亂碼,寫進處理紀錄就改不回來
         print(L("請用 UTF-8 模式執行:python -X utf8 -m wiki_feeder …(或設環境變數 PYTHONUTF8=1)"), file=sys.stderr)
@@ -199,13 +202,30 @@ def main(argv: list[str] | None = None, cfg: Config | None = None) -> int:
     if cfg is None:
         print(cfg_error, file=sys.stderr)
         return 2
+    if args.cmd == "office-dump":
+        # 只收原件樹與轉寫快取:指令由常駐程式執行,不限的話攝入的 claude 讀得到任何位置的 Office 檔(§6.2)
+        from .office import OfficeDumpError, dump, inside
+        try:
+            src = inside([*(rc.raw_root for rc in cfg.repos), *cfg.raw_roots, cfg.md_cache], args.path)
+        except OfficeDumpError as e:
+            print(L("失敗:{e}", e=e))
+            return 1
+        print(dump(src))
+        return 0
     if args.cmd in FILE_TOOLS:
         # 攝入的 claude 用的寫檔指令:只寫公事庫的 handouts/、images/ 與群組 README,參數由 filetools 檢查過才動手
-        from .filetools import add_image, group_readme, make_handout
+        from .filetools import add_image, git_add, git_commit, group_readme, make_handout
         from .pagetools import PageToolError
         target = cfg.repo(cfg.target_repo)
         try:
-            if args.cmd == "make-handout":
+            if args.cmd in GIT_TOOLS and target.managed:
+                # 代管的庫由程式 commit(ingest._managed_commit);攝入的 claude 本來就不該 commit
+                raise PageToolError(L("{repo} 由程式代為 commit,不要自己暫存或 commit", repo=target.repo_dir.name))
+            if args.cmd == "git-add":
+                print(git_add(target.repo_dir, args.paths))
+            elif args.cmd == "git-commit":
+                print(git_commit(target.repo_dir, cfg.ingest_scratch_dir, args.message, args.file))
+            elif args.cmd == "make-handout":
                 flags = [f for f, on in (("--drop-source", args.drop_source), ("--no-urls", args.no_urls),
                                          ("--embed-images", args.embed_images)) if on]
                 flags += [x for f, v in (("--drop", args.drop), ("--drop-alert", args.drop_alert)) if v
@@ -215,6 +235,19 @@ def main(argv: list[str] | None = None, cfg: Config | None = None) -> int:
                 print(group_readme(target.repo_dir, target.branch))
             else:
                 print(add_image(target.repo_dir, [target.raw_root, cfg.md_cache], args.src, args.dest))
+        except PageToolError as e:
+            print(L("失敗:{e}", e=e))
+            return 1
+        return 0
+    if args.cmd in WEB_TOOLS:
+        # 攝入的 claude 抓網頁上的圖:只寫公事庫與個人庫副本的 images/<頁名>/,下載與驗證都由 fetchimage 做(§6.2)
+        from .fetchimage import fetch_image
+        from .pagetools import PageToolError
+        stage = cfg.wiki_stage_dir if cfg.has_backfill else None
+        wiki = cfg.repo(cfg.backfill_repo).repo_dir if cfg.has_backfill else None
+        try:
+            print(fetch_image(cfg.repo(cfg.target_repo).repo_dir, stage, wiki, args.url, args.dest,
+                              scratch=cfg.ingest_scratch_dir))
         except PageToolError as e:
             print(L("失敗:{e}", e=e))
             return 1

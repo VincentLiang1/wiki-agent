@@ -1,5 +1,13 @@
 [
  {
+  "source": "f6e1ab8",
+  "date": "2026-12-13",
+  "needs_human": false,
+  "zh-Hant": "- 修正(沒裝 Scribe2MD 時):Word 檔有「追蹤修訂」時,攝入讀得到插入的字了——以前新加的條文整段看不到,新增的部分不會寫進知識庫;有裝 Scribe2MD 的本來就讀得到\n- 新增:知識庫規則要從原網頁補抓圖片時(例如網頁剪報),Claude 可以把網頁上的圖下載下來放進頁面;只收 https、不連區網,下載後確認是圖片才放\n- 安全性:攝入時能讀的 Office 檔限定在原件資料夾裡;Mac 上把示意圖轉成 PNG 前的檢查堵住一個能把電腦裡其他圖片畫進去的漏洞\n- 不必做任何事",
+  "zh-Hans": "- 修正(未安装 Scribe2MD 时):Word 文件有「修订」时,摄入读得到插入的文字了——以前新加的条文整段看不到,新增的部分不会写进知识库;装了 Scribe2MD 的本来就读得到\n- 新增:知识库规则要求从原网页补抓图片时(例如网页剪报),Claude 可以把网页上的图下载下来放进页面;只接受 https、不连局域网,下载后确认是图片才放\n- 安全性:摄入时能读的 Office 文件限定在原件文件夹里;Mac 上把示意图转成 PNG 前的检查堵住一个能把电脑里其他图片画进去的漏洞\n- 不必做任何事",
+  "en": "- Fix (without Scribe2MD): when a Word document has tracked changes, ingest now sees the inserted text; before, newly added clauses were invisible and never made it into the knowledge base. With Scribe2MD installed this already worked\n- New: when your knowledge base rules ask to fetch images from the original web page (for example web clippings), Claude can download them into the page; https only, never your local network, and only real images are kept\n- Security: the Office files ingest can read are limited to your originals folder; on Mac, the check before turning diagrams into PNG closes a gap that could draw other images from your computer into it\n- Nothing to do"
+ },
+ {
   "source": "0b3f874",
   "date": "2026-12-11",
   "needs_human": false,

@@ -48,6 +48,40 @@ def test_docx_and_pptx_text(tmp_path):
     assert "游定森 董事長致詞" in dump(tmp_path / "a.docx")
     assert "公司簡介" in dump(tmp_path / "b.pptx")
     assert "不支援" in dump(tmp_path / "c.odt")
+    assert "追蹤修訂" not in dump(tmp_path / "a.docx")     # 沒有修訂就不加說明
+
+
+def _tracked(xml: str):
+    from docx.oxml import parse_xml
+    return parse_xml('<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' + xml + "</w:p>")
+
+
+def test_docx_shows_tracked_insertions_and_deletions(tmp_path):
+    """修訂稿:python-docx 的 p.text 看不到 w:ins 裡插入的字、整段都是插入的段落直接消失(2026-12-09 修訂稿附件
+    有幾百處插入,攝入只能照頁面舊稿比對新增條款)。插入標 {+…+}、刪除標 [-…-],表格儲存格一樣。"""
+    import docx
+
+    d = docx.Document()
+    d.add_paragraph("第一條 原有條文")
+    body = d.element.body
+    body.insert(len(body) - 1, _tracked(
+        '<w:r><w:t xml:space="preserve">交易系統應</w:t></w:r>'
+        '<w:del w:id="1" w:author="a"><w:r><w:delText>每年</w:delText></w:r></w:del>'
+        '<w:ins w:id="2" w:author="a"><w:r><w:t>每半年</w:t></w:r></w:ins>'
+        '<w:r><w:t>檢視</w:t></w:r>'))
+    body.insert(len(body) - 1, _tracked(
+        '<w:ins w:id="3" w:author="a"><w:r><w:t>第十二條 新增的雙因素認證條款</w:t></w:r></w:ins>'))
+    cell = d.add_table(rows=1, cols=1).cell(0, 0)
+    cell._tc.remove(cell.paragraphs[0]._p)
+    cell._tc.append(_tracked('<w:r><w:t>罰則</w:t></w:r><w:ins w:id="4" w:author="a"><w:r><w:t>加重</w:t></w:r></w:ins>'))
+    d.save(tmp_path / "rev.docx")
+
+    out = dump(tmp_path / "rev.docx")
+    assert "交易系統應[-每年-]{+每半年+}檢視" in out
+    assert "{+第十二條 新增的雙因素認證條款+}" in out       # 整段都是插入的不能消失
+    assert "罰則{+加重+}" in out
+    assert "追蹤修訂" in out.split("## 段落")[0]          # 說明放在最前面
+    assert "第一條 原有條文" in out
 
 
 def test_cell_comment_and_speaker_notes_are_dumped(tmp_path):
@@ -281,3 +315,21 @@ def test_sheet_sums_command_reads_the_configured_folders(cfg, tmp_path, capsys):
     assert "總計 1,007.8" in capsys.readouterr().out
     assert main(["sheet-sums", str(_timesheet(tmp_path / "外面.xlsx"))], cfg=cfg) == 1
     assert "失敗" in capsys.readouterr().out
+
+
+def test_dump_command_only_reads_originals_and_cache(cfg, tmp_path, capsys):
+    """指令由常駐程式(完整磁碟取用權限)執行,攝入的 claude 讀檔只放行原件樹與轉寫快取:office-dump 也只收那裡,
+    不然 ~/Documents、桌面的 Office 檔都傾印得出來(2026-12-13 資安審查)。"""
+    import docx
+
+    from wiki_feeder.cli import main
+    cfg.md_cache.mkdir(parents=True, exist_ok=True)
+    for where in (cfg.md_cache, tmp_path):
+        d = docx.Document()
+        d.add_paragraph(f"內容在{where.name}")
+        d.save(where / "a.docx")
+    assert main(["office-dump", str(cfg.md_cache / "a.docx")], cfg=cfg) == 0
+    assert f"內容在{cfg.md_cache.name}" in capsys.readouterr().out
+    assert main(["office-dump", str(tmp_path / "a.docx")], cfg=cfg) == 1
+    out = capsys.readouterr().out
+    assert "失敗" in out and f"內容在{tmp_path.name}" not in out

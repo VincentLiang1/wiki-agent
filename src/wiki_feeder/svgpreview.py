@@ -8,14 +8,17 @@ svg 是攝入的 claude 寫的,不可信;轉檔是在渲染它(spec §6.2):
 - **渲染前先用白名單驗內容**:qlmanage 會把 `<image href="file:///…">` 指到的本機圖檔畫進 PNG
   (2026-12-06 實測;網路沒連出去,但不賭),所以只准白名單裡的元素,href 只准 `#…`、url( 只准 `url(#…)`,
   DOCTYPE／ENTITY、處理指令、事件屬性一律擋。用黑名單的話 xlink:href、<use>、feImage 這些會漏;
-- 先複製到暫存資料夾再轉,PNG 也只寫在那裡(寫進副本會被回填退回,寫進公事庫是沒追蹤的檔、會 STOP);
+- 驗過的位元組放進 claude 寫不到的系統暫存目錄再轉(放在它的暫存資料夾的話,驗完到 qlmanage 讀之間
+  它的子代理能換掉內容);PNG 轉好才搬進暫存資料夾(寫進副本會被回填退回,寫進公事庫是沒追蹤的檔、會 STOP);
 - qlmanage 有逾時、整個行程群組砍;看輸出檔有沒有生出來,不信結束碼。
 只有 macOS 有 qlmanage:其他平台(朋友的 Windows)明確失敗,提示也不列這個指令。
 """
 from __future__ import annotations
 
 import re
+import shutil
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -76,8 +79,13 @@ def unsafe_reason(data: bytes) -> str | None:
         ns, _, name = el.tag[1:].partition("}") if el.tag.startswith("{") else ("", "", el.tag)
         if ns != SVG_NS or name not in ALLOWED_ELEMENTS:
             return L("含不允許的元素 <{name}>(示意圖只准畫圖形與文字,不嵌圖片、連結或程式)", name=name or el.tag)
-        if name == "style" and (bad := _css_problem(el.text or "")):
-            return bad
+        if name == "style":
+            # 子元素後面的字(ElementTree 的 tail)WebKit 照樣當樣式表讀:只看 el.text 的話
+            # <style>x{}<desc/>svg{background:url(file:///…)}</style> 會漏(2026-12-13 資安審查實測)
+            if len(el):
+                return L("<style> 裡不准有子元素")
+            if bad := _css_problem(el.text or ""):
+                return bad
         for key, value in el.attrib.items():
             kns, _, local = key[1:].partition("}") if key.startswith("{") else ("", "", key)
             if kns and (kns, local) not in ALLOWED_NS_ATTRS:
@@ -141,17 +149,18 @@ def svg_preview(roots: list[Path], scratch: Path, path: str) -> str:
         raise PageToolError(L("{name} 不轉:{why}。照庫規則改成只用圖形與文字的示意圖再試", name=src.name, why=why))
     out = scratch / OUT_DIR
     out.mkdir(parents=True, exist_ok=True)
-    # 檔名換成固定的英文:原檔名可能以 - 開頭(被當成選項)或很長;內容就是剛驗過的那份位元組
-    copy = out / "preview.svg"
-    png = out / "preview.svg.png"
-    png.unlink(missing_ok=True)   # 上一張留下的不可當成這一張轉好了
-    copy.write_bytes(data)
-    r = run_net([QLMANAGE, "-t", "-s", str(RENDER_SIZE), "-o", str(out), str(copy)], RENDER_TIMEOUT)
-    copy.unlink(missing_ok=True)
-    if not png.is_file() or png.stat().st_size == 0:
-        detail = (r.stderr or b"").decode("utf-8", "replace").strip()[:200] if isinstance(r.stderr, bytes) else ""
-        raise PageToolError(L("轉檔失敗(結束碼 {code}){detail}", code=r.returncode, detail=f":{detail}" if detail else ""))
-    final = out / (src.stem + ".png")
-    png.replace(final)
+    with tempfile.TemporaryDirectory(prefix="wf-svg-") as tmp:
+        work = Path(tmp)
+        # 檔名換成固定的英文:原檔名可能以 - 開頭(被當成選項)或很長;內容就是剛驗過的那份位元組
+        copy = work / "preview.svg"
+        png = work / "preview.svg.png"
+        copy.write_bytes(data)
+        r = run_net([QLMANAGE, "-t", "-s", str(RENDER_SIZE), "-o", str(work), str(copy)], RENDER_TIMEOUT)
+        if not png.is_file() or png.stat().st_size == 0:
+            detail = (r.stderr or b"").decode("utf-8", "replace").strip()[:200] if isinstance(r.stderr, bytes) else ""
+            raise PageToolError(L("轉檔失敗(結束碼 {code}){detail}", code=r.returncode, detail=f":{detail}" if detail else ""))
+        final = out / (src.stem + ".png")
+        final.unlink(missing_ok=True)   # 上一張同名的不可留著當成這一張
+        shutil.move(png, final)   # 系統暫存目錄可能在別的磁碟區,replace 會失敗
     return L("{png}\n已轉好:用 Read 打開上面這個 PNG 看(線、箭頭、文字有沒有重疊或超出畫布)。"
              "圖是正方形、四周留白屬正常", png=final)

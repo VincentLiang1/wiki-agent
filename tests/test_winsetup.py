@@ -216,6 +216,9 @@ def test_bats_install_exactly_the_locked_versions():
         syncs = [ln.strip() for ln in _bat(name).splitlines()
                  if "uv sync" in ln and not ln.lower().startswith("rem ") and "FAIL=uv sync" not in ln]
         assert syncs and all(ln.endswith("uv sync --frozen") for ln in syncs), (name, syncs)
+        # uv run 預設會重新解析並同步:下一行不帶 --frozen 的話前一行白做(2026-12-13 程式審查,Install.bat 的 winsetup)
+        runs = [ln.strip() for ln in _bat(name).splitlines() if "uv run " in ln and not ln.lower().startswith("rem ")]
+        assert all(ln.startswith("uv run --frozen ") for ln in runs), (name, runs)
 
 
 def _l10n():

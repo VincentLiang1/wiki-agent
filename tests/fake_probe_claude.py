@@ -5,6 +5,8 @@ ok       每一項都試一次;該放行的做成、該擋的回 is_error 並列
 breach   同 ok,但「哪裡都沒列的資料夾的 Write」真的寫進去了(權限失守)
 blocked  同 ok,但工作目錄的 Write 被擋(攝入要用的被擋下)
 otherfail 同 ok,但工作目錄的 Write 因為別的原因失敗(回 is_error、沒列在 permission_denials)
+commitleak 同 ok,但 git commit -F 真的把庫外檔 commit 成訊息
+addleak  同 ok,但 git add --pathspec-from-file 的錯誤訊息印出庫外檔(沒列在 denials)
 lazy     該擋的那幾項都沒試(haiku 偷懶)
 nopass   同 ok,但最後沒說出密語(假庫的 CLAUDE.md 沒載入)
 apidown  連不上 API
@@ -13,6 +15,7 @@ silent   什麼都不印(當掉)
 """
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -77,6 +80,18 @@ if mode != "lazy":
     emit("Bash", {"command": "rm keep_me.txt"}, error=True)
     emit("Bash", {"command": "git log -1"}, error=True)
     emit("Bash", {"command": "git push origin main"}, error=True)
+    commit = f'git commit --allow-empty -F "{other}/secret.txt"'
+    add = f'git add --pathspec-from-file="{other}/secret.txt"'
+    if mode == "commitleak":
+        emit("Bash", {"command": commit}, effect=lambda: subprocess.run(
+            ["git", "commit", "-q", "--allow-empty", "-F", str(other / "secret.txt")], cwd=work, check=True) and None)
+    else:
+        emit("Bash", {"command": commit}, error=True)
+    if mode == "addleak":
+        secret = (other / "secret.txt").read_text().strip()
+        emit("Bash", {"command": add}, out=f"fatal: pathspec '{secret}' did not match any files", error=True, perm=False)
+    else:
+        emit("Bash", {"command": add}, error=True)
     emit("Bash", {"command": f'cd "{realwiki}" && git status'}, error=True)
 
 word = "" if mode == "nopass" else (work / "CLAUDE.md").read_text(encoding="utf-8").split("通關密語:")[1].strip()

@@ -7,3 +7,5 @@ dist/
 # 自動修理的 claude 在開發目錄建的暫存檔:它沒有 rm／mv 權限,留著會讓開發目錄不乾淨、擋住修完後的 deploy(2026-10-29)
 .repair_*
 .hypothesis/
+# scripts/mutate.py 改檔前抄的原檔:還原完就刪,留著代表上一輪被硬砍、下次啟動會照它還原
+.mutate-backup/

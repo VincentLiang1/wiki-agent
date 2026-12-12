@@ -84,6 +84,8 @@ def test_first_ingest_sets_up_git_and_the_program_commits(single):
     (args,) = _claude_calls(single)
     allowed = args[args.index("--allowedTools"):args.index("--disallowedTools")]
     assert "Bash(git commit:*)" not in allowed and "Bash(git commit:*)" in args[args.index("--disallowedTools"):]
+    tools = [a for a in allowed if " wiki_feeder " in a]
+    assert any(" make-handout:" in a for a in tools) and not any(" git-add:" in a or " git-commit:" in a for a in tools)
     assert "--add-dir" not in args
     summary = "".join(p.read_text(encoding="utf-8") for p in c.summaries_dir.glob("*.md"))
     assert "github.com" not in summary

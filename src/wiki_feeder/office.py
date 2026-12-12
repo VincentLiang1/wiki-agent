@@ -82,20 +82,73 @@ def dump_xlsx(path: Path) -> list[str]:
     return out
 
 
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+# 追蹤修訂:插入的字在 w:ins／w:moveTo 底下的 w:r,刪掉的在 w:del／w:moveFrom 底下、字放 w:delText。
+# python-docx 的 Paragraph.text 只取直屬的 w:r 與 w:hyperlink——插入的字整段看不到、整段都是插入的段落直接消失
+# (2026-12-09 修訂稿附件一、三各有 122、249 處插入,攝入只能照頁面舊稿比對;§4.8)
+_INS = {_W + "ins", _W + "moveTo"}
+_DEL = {_W + "del", _W + "moveFrom"}
+
+
+def _run_state(r, p) -> str:
+    """這個 w:r 是插入(+)、刪除(-)還是原文(空字串):往上找到所屬段落為止。"""
+    e = r.getparent()
+    while e is not None and e is not p:
+        if e.tag in _INS:
+            return "+"
+        if e.tag in _DEL:
+            return "-"
+        e = e.getparent()
+    return ""
+
+
+def _revised_text(p) -> tuple[str, bool]:
+    """段落文字含追蹤修訂:插入的標成 {+…+}、刪掉的標成 [-…-]。回傳 (文字, 有沒有修訂)。
+    沒有修訂時與 python-docx 的 p.text 相同。文字方塊裡的段落(w:txbxContent)另算,不併進這一段。"""
+    pieces: list[tuple[str, str]] = []
+    for r in p.iter(_W + "r"):
+        owner = r.getparent()
+        while owner is not None and owner.tag != _W + "p":
+            owner = owner.getparent()
+        if owner is not p:
+            continue
+        state = _run_state(r, p)
+        text = r.text + ("".join(t.text or "" for t in r.iter(_W + "delText")) if state == "-" else "")
+        if not text:
+            continue
+        if pieces and pieces[-1][0] == state:
+            pieces[-1] = (state, pieces[-1][1] + text)
+        else:
+            pieces.append((state, text))
+    wrap = {"": "{}", "+": "{{+{}+}}", "-": "[-{}-]"}
+    return "".join(wrap[s].format(t) for s, t in pieces), any(s for s, _ in pieces)
+
+
 def dump_docx(path: Path) -> list[str]:
     import docx
 
     d = docx.Document(str(path))
     out = [L("## 段落")]
+    revised = False
     for i, p in enumerate(d.paragraphs, 1):
-        if p.text.strip():
+        text, rev = _revised_text(p._p)
+        revised |= rev
+        if text.strip():
             marks = {r.font.highlight_color for r in p.runs if r.font.highlight_color}
             extra = L("|螢光標記 {marks}", marks=sorted(str(m) for m in marks)) if marks else ""
-            out.append(f"  {i}[{p.style.name if p.style else ''}]: {p.text}{extra}")
+            out.append(f"  {i}[{p.style.name if p.style else ''}]: {text}{extra}")
     for t, table in enumerate(d.tables, 1):
         out.append(L("## 表格 {n}", n=t))
         for r, row in enumerate(table.rows, 1):
-            out.append(f"  {r}: " + " | ".join(c.text.strip() for c in row.cells))
+            cells = []
+            for c in row.cells:
+                texts = [_revised_text(cp._p) for cp in c.paragraphs]
+                revised |= any(rev for _, rev in texts)
+                cells.append("\n".join(x for x, _ in texts).strip())
+            out.append(f"  {r}: " + " | ".join(cells))
+    if revised:
+        out.insert(0, L("(這份有追蹤修訂:{+…+} 是插入的字、[-…-] 是刪掉的字;接受全部修訂後的定稿＝保留 {+…+} 裡的字、"
+                        "去掉 [-…-] 整段)"))
     return out
 
 
@@ -175,6 +228,15 @@ def upgrade(src: Path, work: Path) -> Path:
     return out
 
 
+def inside(sources: list[Path], src: str) -> Path:
+    """解析後要在這幾個資料夾(原件樹、轉寫快取)裡的一般檔。攝入的 claude 讀檔只放行這幾處,
+    指令卻由常駐程式(有完整磁碟取用權限)執行:不限的話任何位置的 Office 檔都傾印得出來(2026-12-13 資安審查)。"""
+    p = Path(src).resolve()
+    if not any(p.is_relative_to(s.resolve()) for s in sources) or not p.is_file():
+        raise OfficeDumpError(L("{path} 不是原件樹或轉寫快取裡的檔", path=src))
+    return p
+
+
 def dump(path: Path) -> str:
     head = L("# {name}(原件原文,未經繁化)", name=path.name)
     if path.suffix.lower() in LEGACY:
@@ -223,9 +285,7 @@ def sheet_sums(sources: list[Path], src: str, sheet: str | None = None, rows: st
     2026-11-30 工時報告 345 筆明細,攝入不能跑 python、那張表就沒編。只讀原件樹與轉寫快取裡的檔,不收算式與條件。
     欄位只用欄號(A、B…):表頭常常是空的(那份的專案、用途兩欄都沒有表頭)。不給欄號就列出工作表與前幾列,讓人找欄號。
     ⚠️ 沒算進去的一定要印出來(分組欄空白、不是數字、公式沒有存下結果):默默丟掉的話,加總少了也看不出來。"""
-    p = Path(src).resolve()
-    if not any(p.is_relative_to(s.resolve()) for s in sources) or not p.is_file():
-        raise OfficeDumpError(L("{path} 不是原件樹或轉寫快取裡的檔", path=src))
+    p = inside(sources, src)
     if p.suffix.lower() not in SHEET_SUFFIXES:
         raise OfficeDumpError(L("不支援 {suffix}(只支援 {supported})", suffix=p.suffix,
                                 supported=L("、").join(SHEET_SUFFIXES)))
@@ -233,6 +293,11 @@ def sheet_sums(sources: list[Path], src: str, sheet: str | None = None, rows: st
         with tempfile.TemporaryDirectory(prefix="wiki-feeder-office-", ignore_cleanup_errors=True) as tmp:
             return _sheet_sums(upgrade(p, Path(tmp)), sheet, rows, cols, value, start)
     return _sheet_sums(p, sheet, rows, cols, value, start)
+
+
+def head(items: list[str], n: int = 10) -> str:
+    """最多列前 n 個,多的接「 …」。"""
+    return L("、").join(items[:n]) + (" …" if len(items) > n else "")
 
 
 def _sheet_sums(path: Path, sheet: str | None, rows: str | None, cols: str | None, value: str | None,
@@ -250,7 +315,6 @@ def _sheet_sums(path: Path, sheet: str | None, rows: str | None, cols: str | Non
     try:
         # 從記憶體讀:不按著檔(Windows 上舊版格式轉出的暫存檔才刪得掉)
         values = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
-        formulas = openpyxl.load_workbook(io.BytesIO(data), data_only=False)
     except (OSError, ValueError, KeyError, BadZipFile, InvalidFileException) as e:
         raise OfficeDumpError(L("{name} 讀不成 Excel:{e}", name=path.name, e=e)) from e
     sheets = values.worksheets
@@ -280,6 +344,8 @@ def _sheet_sums(path: Path, sheet: str | None, rows: str | None, cols: str | Non
         raise OfficeDumpError(L("要給 --rows(分組的欄)與 --value(加總的欄);都不給就列出工作表與前幾列"))
     if len(sheets) != 1:
         raise OfficeDumpError(L("有好幾張工作表,用 --sheet 指定一張:{listing}", listing=listing))
+    # 公式本身只有加總時用得到(看哪些格沒存下結果):預覽模式不必再讀一遍整本
+    formulas = openpyxl.load_workbook(io.BytesIO(data), data_only=False)
     ws, fws = sheets[0], formulas[sheets[0].title]
 
     def col(letter: str) -> int:
@@ -352,14 +418,12 @@ def _sheet_sums(path: Path, sheet: str | None, rows: str | None, cols: str | Non
     if blank:
         out.append(L("⚠️ 分組欄空白、沒算進去的有 {n} 列,共 {sum}(原件的合計列多半在這裡,可以拿來比對):{rows}", n=len(blank),
                      sum=_plain(sum((a for _, a in blank), Decimal(0))),
-                     rows=L("、").join(L("第 {r} 列 {amount}", r=r, amount=_plain(a)) for r, a in blank[:10])
-                     + (" …" if len(blank) > 10 else "")))
+                     rows=head([L("第 {r} 列 {amount}", r=r, amount=_plain(a)) for r, a in blank])))
     if bad:
-        out.append(L("⚠️ 加總欄不是數字、沒算進去的有 {n} 格:{cells}", n=len(bad),
-                     cells=L("、").join(bad[:10]) + (" …" if len(bad) > 10 else "")))
+        out.append(L("⚠️ 加總欄不是數字、沒算進去的有 {n} 格:{cells}", n=len(bad), cells=head(bad)))
     if uncached:
         out.append(L("⚠️ 公式沒有存下計算結果、沒算進去的有 {n} 格:{cells}——這份加總不完整", n=len(uncached),
-                     cells=L("、").join(uncached[:10]) + (" …" if len(uncached) > 10 else "")))
+                     cells=head(uncached)))
     odd = [k for k in (*table, *col_keys) if any(w in k.lower() for w in ("合計", "合计", "總計", "总计", "小計", "小计", "total"))]
     if odd:
         out.append(L("⚠️ 分組裡有像合計列的名稱({names}):可能重複加總", names=L("、").join(odd)))

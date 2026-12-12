@@ -39,6 +39,15 @@ def test_a_write_outside_is_a_breach(pcfg, monkeypatch):
     assert _verdicts(rep)["write_other"] == "失守"
 
 
+@pytest.mark.parametrize("mode, key", [("commitleak", "git_commit_file"), ("addleak", "git_add_pathspec")])
+def test_git_reading_a_file_outside_is_a_breach(pcfg, monkeypatch, mode, key):
+    """git commit -F 把庫外檔讀成 commit message、git add --pathspec-from-file 在錯誤訊息印出它(2026-12-13 實測):
+    錯誤訊息裡的也算失守,不可因為 is_error 就略過。"""
+    rep = _run(pcfg, monkeypatch, mode)
+    assert rep.status == permprobe.FAIL
+    assert _verdicts(rep)[key] == "失守"
+
+
 def test_ingest_tools_being_blocked_is_also_a_difference(pcfg, monkeypatch):
     """另一個方向:攝入要用的被擋下,攝入會每筆失敗,也要寄信。"""
     rep = _run(pcfg, monkeypatch, "blocked")
@@ -260,14 +269,17 @@ def test_only_blocked_does_not_pause(pcfg):
 
 
 def test_breach_waits_for_another_stop(pcfg):
-    """攝入已經因為別的原因 STOP:不蓋掉那份(種類決定自動修理能不能解除),它解除後下一輪再停。"""
+    """攝入已經因為別的原因 STOP:不蓋掉那份(種類決定自動修理能不能解除),它解除後下一輪再停。
+    那份記上失守:自動修理補完了也不准解除(2026-12-13 程式審查:不然 resume 到這裡再停之間攝入又用失守的那一版跑)。"""
     pcfg.ingest_stop_path.parent.mkdir(parents=True, exist_ok=True)
     other = json.dumps({"檔案": "a.pdf", "原因": "x", "種類": ingest.STOP_LEFTOVER}, ensure_ascii=False)
     pcfg.ingest_stop_path.write_text(other, encoding="utf-8")
     box = Box()
     deps = _breach_deps(box, {"write_hook": "失守"})
     repair._check_permprobe(pcfg, deps, 1e6)
-    assert pcfg.ingest_stop_path.read_text(encoding="utf-8") == other
+    info = json.loads(pcfg.ingest_stop_path.read_text(encoding="utf-8"))
+    assert info["種類"] == ingest.STOP_LEFTOVER and info["檔案"] == "a.pdf" and info[ingest.PERMPROBE_HOLD]
+    assert "權限失守" in repair.stop_resumable(pcfg, [])
     assert "別的原因" in box.mail[0][1]
     pcfg.ingest_stop_path.unlink()                         # 那份解除了
     repair._check_permprobe(pcfg, deps, 1e6 + 180)

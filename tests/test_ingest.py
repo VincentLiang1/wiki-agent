@@ -157,17 +157,18 @@ def test_claude_gets_an_emptied_scratch_dir_for_commit_messages(env, monkeypatch
     from wiki_feeder.ingest import _rule_dir   # Windows 的規則是 //c/… 形式
     assert f"Read(/{_rule_dir(scratch)}/**)" in cmd[cmd.index("--allowedTools"):cmd.index("--disallowedTools")]
     assert f"Write(/{_rule_dir(scratch / '.claude')}/**)" in cmd[cmd.index("--disallowedTools"):]
-    assert f'git commit -F "{scratch}/commit_msg.txt"' in prompt and "不要寫到 /tmp" in prompt
+    assert f'wiki_feeder git-commit --file "{scratch}/commit_msg.txt"' in prompt and "不要寫到 /tmp" in prompt
 
 
 def test_claude_gets_no_git_command_that_can_write_files(env):
-    """git diff／log／show 的 `--output=<檔>` 能清空任意檔:不放行,而且明列在禁止清單。"""
+    """git diff／log／show 的 `--output=<檔>` 能清空任意檔;git commit -F／git add --pathspec-from-file 能讀出庫外檔
+    (2026-12-13 實測):不放行,而且明列在禁止清單(使用者層設定放行了也蓋不過)。"""
     _feed(env, "k.txt", b"kkk")
     ingest(env["cfg"])
     (args,) = _calls(env, "claude.jsonl")
     allowed = args[args.index("--allowedTools"):args.index("--disallowedTools")]
     denied = args[args.index("--disallowedTools"):]
-    for sub in ("diff", "log", "show"):
+    for sub in ("diff", "log", "show", "add", "commit"):
         assert not any(a.startswith(f"Bash(git {sub}") for a in allowed), sub
         assert f"Bash(git {sub}:*)" in denied, sub
 
@@ -244,6 +245,24 @@ def test_prompt_says_dump_works_on_other_originals_too(env, tmp_path):
     assert f"要比對原件樹({target.raw_root})裡別份 Office 原件" in prompt
     assert "/x/uv run wiki-feeder office-dump <那份原件的完整路徑>" in prompt
     assert "office-dump" not in _prompt(target, raw, {"轉寫": {}}, "", ["群組"], (), tmp_path)   # 沒有工具指令就不提
+
+
+def test_prompt_offers_fetch_image_for_both_repos(env, tmp_path):
+    """個人 WIKI 規則要網頁剪報回原網頁補抓圖(2026-12-10 一筆寫成未驗):fetch-image 放行,有副本時講明給完整路徑。"""
+    from wiki_feeder import ingest as ing
+    target = env["cfg"].repo(env["cfg"].target_repo)
+    raw = target.raw_root / "_待處理" / "剪報.md"
+    tools = ("/x/uv", "run", "wiki-feeder")
+    stage = tmp_path / "wiki-stage"
+    prompt = ing._prompt(target, raw, {"轉寫": {}}, "", ["群組"], tools, stage, scratch=tmp_path / "s")
+    assert '/x/uv run wiki-feeder fetch-image "<https 網址>" "Wiki_Pages/<群組>/images/<頁名>/<檔名>.jpg"' in prompt
+    assert f"放進個人 WIKI 副本的給完整路徑 `{stage}/Wiki_Pages/…`" in prompt
+    assert "用 fetch-image 抓的網頁圖片" in prompt                       # 回填規則也說副本收得下
+    single = ing._prompt(target, raw, {"轉寫": {}}, "", ["群組"], tools, None, scratch=tmp_path / "s")
+    assert "fetch-image" in single and "個人 WIKI 副本" not in single
+    assert "fetch-image" in ing.INGEST_TOOLS
+    assert f"先抓到暫存資料夾** `{tmp_path / 's'}/<檔名>.jpg`" in prompt
+    assert "先抓到暫存資料夾" not in ing._prompt(target, raw, {"轉寫": {}}, "", ["群組"], tools, None)   # 代管的庫沒有暫存資料夾
 
 
 def test_prompt_offers_svg_preview_where_qlmanage_exists(env, tmp_path, monkeypatch):
@@ -329,6 +348,14 @@ def test_prompt_says_one_bash_command_at_a_time():
     """串接裡有一段沒放行(git diff)整條就被擋:2026-10-15 兩筆 `git add … && git diff --cached --stat` 被擋。"""
     from wiki_feeder.ingest import _PROMPT
     assert "不要用 `&&`、`;`、`|` 串接" in _PROMPT
+
+
+def test_prompt_says_edit_svg_with_edit_not_sed_or_cp():
+    """2026-12-09 兩筆 `cp` 複製 SVG、12-10／11 兩筆 `sed -i` 調 SVG 座標,都被權限擋下(摘要信的工具缺口)。
+    sed、cp 不放行(sed -i 寫得了任意檔),要改的是提示:改檔用 Edit,當底稿用 Read 再 Write。"""
+    from wiki_feeder.ingest import _PROMPT
+    assert "一律用 Edit、一處一處改,不要用 `sed`、`awk`;複製檔案不要用 `cp`**" in _PROMPT
+    assert "用 Read 讀了再 Write 寫到目的地" in _PROMPT
 
 
 def test_no_commit_is_retried_then_alerts(env, monkeypatch):
@@ -1493,10 +1520,12 @@ def test_git_history_and_page_checks_are_allowed_one_command_at_a_time(env, monk
     tools = [a for a in allowed if a.startswith("Bash(/x/python")]
     assert tools == [f"Bash(/x/python -P -m wiki_feeder {t}:*)"
                      for t in ("office-dump", "page-history", "commit-detail", "check-pages", "table-sums",
-                               "share-check", "sheet-sums", "make-handout", "add-image", "group-readme", "svg-preview")]
+                               "share-check", "sheet-sums", "make-handout", "add-image", "group-readme",
+                               "git-add", "git-commit", "svg-preview", "fetch-image")]
     assert not any(a.startswith(("Bash(git log", "Bash(git show", "Bash(git diff")) for a in allowed)
     for t in ("check-pages <頁面路徑>", "page-history <頁面路徑>", "page-history --grep", "commit-detail <commit 雜湊>",
-              "table-sums <頁面路徑>", "share-check [--total <分母>]", "sheet-sums \"<", "commit-detail HEAD", "make-handout --src", "add-image <", "group-readme`"):
+              "table-sums <頁面路徑>", "share-check [--total <分母>]", "sheet-sums \"<", "commit-detail HEAD", "make-handout --src", "add-image <", "group-readme`",
+              "git-add <路徑>", "git-commit -m"):
         assert f"`/x/python -P -m wiki_feeder {t}" in prompt
     # commit 完的自我確認寫在 commit 那一條:只寫在第 6 條長段落時,一晚 5 筆先打 git show／log 被擋
     rule2 = prompt.split("\n2. ", 1)[1].split("\n", 1)[0]
@@ -2018,6 +2047,7 @@ def test_forbidden_words_in_wiki_commit_message_are_dropped_not_refused(env, mon
     pytest.param("svg_leak", "提到「甲公司」", id="svg_leak"),
     pytest.param("svg_graph", "知識圖譜/ 除外", id="svg_graph"),
     pytest.param("svg_loose", "只准新增或修改", id="svg_loose"),
+    pytest.param("rules", "只准新增或修改", id="rules"),
     pytest.param("delete", "刪掉了", id="delete"),
     pytest.param("cut", "大量刪減既有內容", id="cut"),
 ])
@@ -2067,6 +2097,29 @@ def test_personal_ingest_with_svg_diagram_is_written_back(env, monkeypatch):
     assert "images/通用知識/流程.svg" in git("show", "master:Wiki_Pages/通用知識.md", cwd=w_remote)
     assert git("show", "master:Wiki_Pages/images/舊頁/舊圖.svg", cwd=w_remote) == old_svg
     assert (c.wiki_stage_dir / "Wiki_Pages" / "images" / "舊頁" / "舊圖.svg").read_text(encoding="utf-8") == old_svg
+    assert not git("status", "--porcelain", cwd=_wiki(env))
+
+
+@pytest.mark.parametrize("mode", ["jpg", "jpg_fake"])
+def test_fetched_jpeg_in_the_stage_is_written_back_only_if_it_is_a_real_jpeg(env, monkeypatch, mode):
+    """fetch-image 抓進副本的網頁圖片(2026-12-13):真的 JPEG 跟頁面一起寫回、commit;
+    用 Write 寫的文字假 .jpg 整筆回填不收,公事庫那筆照常完成。"""
+    c = env["cfg"]
+    _wiki_seed(env, {"CLAUDE.md": "# 個人庫規則\n"})
+    monkeypatch.setenv("FAKE_CLAUDE_STAGE", mode)
+    _feed(env, "j.txt", b"jjj")
+
+    r = ingest(c)
+
+    (o,) = r.outcomes
+    assert o.status == "done", o.error
+    w_remote = env["f_remote"].parent / "WIKI.git"
+    files = git("-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", "master", cwd=w_remote)
+    if mode == "jpg":
+        assert "Wiki_Pages/images/通用知識/截圖.jpg" in files and not o.notes, o.notes
+    else:
+        assert "截圖.jpg" not in files
+        assert any("不是 JPEG" in n for n in o.notes), o.notes
     assert not git("status", "--porcelain", cwd=_wiki(env))
 
 
@@ -2495,3 +2548,25 @@ def test_safe_subpath_never_lets_an_untrusted_path_out_of_the_group(tmp_path):
         assert target.is_relative_to(group.resolve()) and target != group.resolve()
 
     check()
+
+
+def test_a_stop_written_from_outside_mid_round_halts_the_rest_and_holds_the_push(env, monkeypatch):
+    """看門狗的換版實測在一輪跑到一半判定失守、寫了停止檔:這一筆驗證過的 commit 不推(resume 後補推),
+    剩下的不再用那一版 claude 攝入(§6.6;2026-12-13 程式審查)。"""
+    import wiki_feeder.ingest as ing
+    c = env["cfg"]
+    _feed(env, "a.txt", b"aaa")
+    _feed(env, "b.txt", b"bbb")
+    real = ing.mark_verified
+
+    def verified_then_stopped(cfg, rc):
+        real(cfg, rc)
+        if not cfg.ingest_stop_path.exists():
+            ing.stop_ingest(cfg, "(換版權限實測)", "STOP:換版權限實測失守", ing.STOP_PERMPROBE)
+    monkeypatch.setattr(ing, "mark_verified", verified_then_stopped)
+    r = ingest(c)
+    assert len(r.outcomes) == 1 and r.outcomes[0].status == "done"
+    assert any("resume 後才推" in n for n in r.outcomes[0].notes)
+    assert _remote_log(env["f_remote"]) == ["init"]                     # 沒推上去
+    assert not ing.unverified_commits(c, c.repo("company"))            # 但記成驗證過,resume 後補推
+    assert len(_calls(env, "claude.jsonl")) == 1                        # 第二筆沒有攝入

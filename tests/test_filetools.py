@@ -4,22 +4,37 @@ make-handout 只跑公事庫 origin 上那一版的 tools/ 腳本;add-image 只�
 """
 from __future__ import annotations
 
+import base64
 import io
 
 import pytest
 from conftest import git
 from PIL import Image
 
-from wiki_feeder.filetools import add_image, group_readme, make_handout
+from wiki_feeder.filetools import add_image, git_add, git_commit, group_readme, make_handout, regen_group_readme
 from wiki_feeder.pagetools import PageToolError
 
 # 假的 make_handout.py:照真的那支的樣子——import 同目錄的改寫表、先寫產出再 assert、--drop-source 砍來源列
-SCRIPT = '''import argparse
+SCRIPT = '''import argparse, base64, re
+from pathlib import Path
 from handout_rewrites import WORD
 ap = argparse.ArgumentParser()
 ap.add_argument("--src"); ap.add_argument("--out"); ap.add_argument("--drop-source", action="store_true")
+ap.add_argument("--embed-images", action="store_true")
 a = ap.parse_args()
 s = open(a.src, encoding="utf-8").read().replace("本庫", WORD)
+if a.embed_images:   # 照真的那支:code block 外的引用,Path(SRC).parent / 引用,整份 base64
+    out, fence = [], None
+    for line in s.split("\\n"):
+        f = re.match(r"^\\s*(`{3,}|~{3,})", line)
+        if f:
+            fence = f.group(1) if fence is None else (None if line.strip().startswith(fence) else fence)
+        elif fence is None:
+            line = re.sub(r"!\\[([^\\]]*)\\]\\((?!https?://|data:)([^)]+)\\)", lambda m: "![" + m.group(1)
+                          + "](data:image/png;base64," + base64.b64encode((Path(a.src).parent / m.group(2)).read_bytes()).decode()
+                          + ")", line)
+        out.append(line)
+    s = "\\n".join(out)
 if a.drop_source:
     s = "".join(l for l in s.splitlines(keepends=True) if not l.startswith("來源"))
 open(a.out, "w", encoding="utf-8", newline="\\r\\n").write(s)
@@ -226,7 +241,7 @@ def test_failed_group_readme_leaves_the_repo_untouched(readme_repo):
     idx.write_text(bad, encoding="utf-8")
     readme = (repo / "Wiki_Pages" / "群組" / "README.md").read_bytes()
     with pytest.raises(PageToolError, match="沒有對應資料夾"):
-        group_readme(repo, "master")
+        regen_group_readme(repo, "master")   # 腳本自己的檢查(個人庫走這條;公事庫在那之前就先擋)
     assert idx.read_text(encoding="utf-8") == bad
     assert (repo / "Wiki_Pages" / "群組" / "README.md").read_bytes() == readme
 
@@ -249,3 +264,102 @@ def test_group_readme_needs_the_script_on_origin(repo):
     (repo / "Wiki_Pages" / "index.md").write_text(INDEX, encoding="utf-8")
     with pytest.raises(PageToolError, match="make_group_readme.py"):
         group_readme(repo, "master")
+
+
+# --- git-add／git-commit(2026-12-13 資安審查:git commit -F、git add --pathspec-from-file 能讀出庫外檔) ---
+
+def test_git_add_never_lets_a_path_become_an_option(repo, tmp_path):
+    """路徑放在 -- 後面:`--pathspec-from-file=/…` 解析起來在庫裡(相對路徑),沒有 -- 的話 git 會去讀那個檔、
+    在錯誤訊息印出第一行。"""
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOPSECRET\n", encoding="utf-8")
+    with pytest.raises(PageToolError) as e:
+        git_add(repo, [f"--pathspec-from-file={secret}"])
+    assert "TOPSECRET" not in str(e.value)
+
+
+@pytest.mark.parametrize("path", ["../outside.md", "/etc/hosts", ".git/config", "."])
+def test_git_add_only_takes_paths_inside_the_repo(repo, path):
+    with pytest.raises(PageToolError):
+        git_add(repo, [path])
+
+
+def test_git_add_then_commit_with_messages(repo, tmp_path):
+    (repo / "Wiki_Pages" / "群組" / "新頁.md").write_text("# 新頁\n", encoding="utf-8")
+    assert "1" in git_add(repo, ["Wiki_Pages/群組/新頁.md"])
+    out = git_commit(repo, tmp_path / "scratch", ["攝入:標題", "內文一段"], None)
+    assert "攝入:標題" in out
+    assert git("log", "-1", "--format=%B", cwd=repo).strip() == "攝入:標題\n\n內文一段"
+
+
+def test_git_commit_message_file_must_be_in_the_scratch_dir(repo, tmp_path):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOPSECRET\n", encoding="utf-8")
+    (scratch / "link.txt").symlink_to(secret)
+    (repo / "Wiki_Pages" / "群組" / "b.md").write_text("b\n", encoding="utf-8")
+    git_add(repo, ["Wiki_Pages/群組/b.md"])   # 有東西可 commit:擋不住的話真的會 commit 出去
+    for bad in (str(secret), str(scratch / "link.txt"), str(scratch / ".." / "secret.txt"), "msg.txt"):
+        with pytest.raises(PageToolError):
+            git_commit(repo, scratch, [], bad)
+    assert "TOPSECRET" not in git("log", "--all", "--format=%B", cwd=repo)
+    (scratch / "msg.txt").write_text("攝入:從檔案\n\n很長的內文\n", encoding="utf-8")
+    git_commit(repo, scratch, [], str(scratch / "msg.txt"))
+    assert git("log", "-1", "--format=%s", cwd=repo).strip() == "攝入:從檔案"
+
+
+def test_git_commit_needs_exactly_one_kind_of_message(repo, tmp_path):
+    for msgs, f in (([], None), (["x"], str(tmp_path / "m.txt")), ([" "], None)):
+        with pytest.raises(PageToolError):
+            git_commit(repo, tmp_path, msgs, f)
+
+
+@pytest.mark.parametrize("heading", ["ABS", "../../victim", "不存在的群組"])
+def test_group_readme_headings_must_be_group_folders(readme_repo, tmp_path, heading):
+    """公事庫的腳本把 #### 標題直接接成路徑:寫成絕對路徑或 ../.. 就把 README.md 寫到庫外任何資料夾
+    (2026-12-13 資安審查實測)。標題要剛好是群組資料夾名,腳本不跑、庫外與庫裡都不動。"""
+    repo = readme_repo
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    h = str(victim) if heading == "ABS" else heading
+    idx = repo / "Wiki_Pages" / "index.md"
+    idx.write_text(INDEX + f"\n#### {h}\n\n- [x](x.md) — 注入\n", encoding="utf-8")
+    with pytest.raises(PageToolError, match="群組標題"):
+        group_readme(repo, "master")
+    assert not (victim / "README.md").exists()
+    assert not (repo / "Wiki_Pages" / "群組" / "README.md").exists()
+
+
+def _embed_page(repo, ref):
+    page = repo / "Wiki_Pages" / "群組" / "圖頁.md"
+    page.write_text(f"# 圖頁\n![圖]({ref})\n", encoding="utf-8")
+    return "Wiki_Pages/群組/圖頁.md"
+
+
+@pytest.mark.parametrize("kind", ["abs", "dotdot", "symlink"])
+def test_embedded_images_must_be_inside_wiki_pages(repo, tmp_path, kind):
+    """--embed-images 把引用的圖整份 base64 寫進講義:庫外的圖不准(2026-12-13 資安審查實測)。"""
+    secret = tmp_path / "secret.png"
+    _png(secret)
+    img = repo / "Wiki_Pages" / "群組" / "images"
+    img.mkdir(parents=True)
+    (img / "link.png").symlink_to(secret)
+    ref = {"abs": str(secret), "dotdot": "../../../secret.png", "symlink": "images/link.png"}[kind]
+    src = _embed_page(repo, ref)
+    with pytest.raises(PageToolError, match="不內嵌"):
+        make_handout(repo, "master", src, "handouts/圖頁.md", ["--embed-images"])
+    assert not (repo / "handouts" / "圖頁.md").exists()
+
+
+def test_embedded_images_inside_the_page_folder_still_work(repo, tmp_path):
+    img = repo / "Wiki_Pages" / "群組" / "images" / "圖頁"
+    img.mkdir(parents=True)
+    _png(img / "a.png")
+    src = _embed_page(repo, "images/圖頁/a.png")
+    page = repo / src
+    # code block 裡的教學範例:腳本不內嵌,檔不在也照做(2026-12-13 對真的公事庫新手講義試跑才發現)
+    page.write_text(page.read_text(encoding="utf-8") + "```\n![圖片說明](images/示意圖.jpg)\n```\n", encoding="utf-8")
+    make_handout(repo, "master", src, "handouts/圖頁.md", ["--embed-images"])
+    b64 = base64.b64encode((img / "a.png").read_bytes()).decode()
+    assert b64 in (repo / "handouts" / "圖頁.md").read_text(encoding="utf-8")

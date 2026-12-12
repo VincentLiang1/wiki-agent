@@ -23,16 +23,17 @@ def test_same_kind_of_gap_gets_the_same_key():
     assert k("denied", "Write: /etc/x") == "Write"
     assert k("denied", "Bash: git -C /Users/x/FWIKI add Wiki_Pages/ && git -C /Users/x/FWIKI status") == "Bash: git -C"
     assert k("denied", "Bash: rm -f a.md") == "Bash: rm"
-    assert k("denied", "Bash: git add a.md && python3 /tmp/sum.py") == "Bash: python3 sum.py"   # 沒放行的那一段
+    assert k("denied", "Bash: git status && python3 /tmp/sum.py") == "Bash: python3 sum.py"   # 沒放行的那一段
+    assert k("denied", "Bash: git add a.md") == "Bash: git add"   # 2026-12-13 起禁止,改用 git-add 子命令
     assert k("denied", "Bash: git commit -q -F - <<'EOF'\ndocs: a; b && c\nEOF") == "Bash: git commit"
-    assert k("denied", "Bash: git add 'a.md && rm") == "Bash: rm"              # 引號沒配對(被截短)也拆得開
+    assert k("denied", "Bash: git status 'a.md && rm") == "Bash: rm"              # 引號沒配對(被截短)也拆得開
 
 
 def test_chained_command_is_keyed_by_the_segment_that_was_forbidden():
     """2026-10-15 兩筆攝入把 git diff 串在放行的 git add／status 後面,整條被擋;
     提醒寫成「被擋下 git add」「被擋下 git status」,看起來像放行的指令不能用、該去查權限。"""
     k = toolgaps.key_of
-    assert k("denied", "Bash: git add Wiki_Pages/ && git status --short && git diff --cached --stat") == "Bash: git diff"
+    assert k("denied", "Bash: git status --short && git diff --cached --stat") == "Bash: git diff"
     assert k("denied", "Bash: git status --short; git diff --stat") == "Bash: git diff"
     assert k("denied", "Bash: git status --short | git show --stat HEAD") == "Bash: git show"
     assert k("unverified", "同名 docx 未重產:要執行本庫 tools/ 的腳本") == "同名 docx 未重產"

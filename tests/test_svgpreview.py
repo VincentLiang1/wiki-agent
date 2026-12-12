@@ -6,6 +6,7 @@ svg 是攝入的 claude 寫的、不可信:qlmanage 會把 `<image href="file://
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -58,6 +59,8 @@ def test_a_plain_diagram_passes():
     pytest.param(_svg('<style>svg { background: ur/**/l(file:///a.jpg) }</style>'), id="css-comment"),
     pytest.param(_svg('<style>@font-face { font-family: x; src: local(x) }</style>'), id="at-rule"),
     pytest.param(_svg('<g xml:base="file:///Users/x/"><rect/></g>'), id="xml-base"),
+    # 子元素後面的字 WebKit 照樣當樣式表讀(2026-12-13 資安審查實測畫出本機圖)
+    pytest.param(_svg('<style>rect{}<desc/>svg{background-image:url(file:///a.png)}</style>'), id="style-child-tail"),
     pytest.param(b'<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/passwd">]>'
                  b'<svg xmlns="http://www.w3.org/2000/svg"><text>&x;</text></svg>', id="entity"),
     pytest.param(b'<?xml-stylesheet href="http://x/a.css"?><svg xmlns="http://www.w3.org/2000/svg"/>', id="xml-stylesheet"),
@@ -148,6 +151,27 @@ def test_a_render_that_produced_nothing_is_a_failure(roots, tmp_path, monkeypatc
     monkeypatch.setattr(svgpreview, "run_net", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, b"", b""))
     with pytest.raises(PageToolError, match="轉檔失敗"):
         svg_preview([fwiki], tmp_path / "scratch", str(p))
+
+
+def test_render_happens_where_claude_cannot_write(roots, tmp_path, monkeypatch):
+    """驗過的 svg 不放在 claude 的暫存資料夾給 qlmanage 讀:驗完到渲染之間它的子代理能換掉內容。"""
+    fwiki, _ = roots
+    p = fwiki / "Wiki_Pages" / "群組" / "images" / "頁" / "a.svg"
+    p.write_text(GOOD, encoding="utf-8")
+    scratch = tmp_path / "scratch"
+    seen = []
+
+    def fake(cmd, *a, **k):
+        import subprocess
+        src = Path(cmd[-1])
+        seen.append(src)
+        (src.parent / (src.name + ".png")).write_bytes(b"png")
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+    monkeypatch.setattr(svgpreview, "run_net", fake)
+    msg = svg_preview([fwiki], scratch, str(p))
+    assert seen and not seen[0].is_relative_to(scratch)
+    out = scratch / svgpreview.OUT_DIR / "a.png"
+    assert out.read_bytes() == b"png" and msg.startswith(str(out))
 
 
 def test_machines_without_qlmanage_fail_clearly(roots, tmp_path, monkeypatch):

@@ -78,7 +78,7 @@ git config --global core.longpaths true
 
 rem ---- questions, config, schedule ----
 echo.
-uv run python -X utf8 scripts\winsetup.py
+uv run --frozen python -X utf8 scripts\winsetup.py
 if errorlevel 1 goto setupfail
 echo.
 call :pause
