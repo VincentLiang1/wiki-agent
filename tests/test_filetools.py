@@ -297,10 +297,15 @@ def test_git_commit_message_file_must_be_in_the_scratch_dir(repo, tmp_path):
     scratch.mkdir()
     secret = tmp_path / "secret.txt"
     secret.write_text("TOPSECRET\n", encoding="utf-8")
-    (scratch / "link.txt").symlink_to(secret)
+    bads = [str(secret), str(scratch / ".." / "secret.txt"), "msg.txt"]
+    try:
+        (scratch / "link.txt").symlink_to(secret)
+        bads.append(str(scratch / "link.txt"))
+    except OSError:   # Windows 建符號連結要開發人員模式或系統管理員(WinError 1314):只少驗捷徑那一種
+        pass
     (repo / "Wiki_Pages" / "群組" / "b.md").write_text("b\n", encoding="utf-8")
     git_add(repo, ["Wiki_Pages/群組/b.md"])   # 有東西可 commit:擋不住的話真的會 commit 出去
-    for bad in (str(secret), str(scratch / "link.txt"), str(scratch / ".." / "secret.txt"), "msg.txt"):
+    for bad in bads:
         with pytest.raises(PageToolError):
             git_commit(repo, scratch, [], bad)
     assert "TOPSECRET" not in git("log", "--all", "--format=%B", cwd=repo)
@@ -344,7 +349,11 @@ def test_embedded_images_must_be_inside_wiki_pages(repo, tmp_path, kind):
     _png(secret)
     img = repo / "Wiki_Pages" / "群組" / "images"
     img.mkdir(parents=True)
-    (img / "link.png").symlink_to(secret)
+    if kind == "symlink":
+        try:
+            (img / "link.png").symlink_to(secret)
+        except OSError as e:   # Windows 建符號連結要開發人員模式或系統管理員(WinError 1314)
+            pytest.skip(f"這台建不了符號連結:{e}")
     ref = {"abs": str(secret), "dotdot": "../../../secret.png", "symlink": "images/link.png"}[kind]
     src = _embed_page(repo, ref)
     with pytest.raises(PageToolError, match="不內嵌"):
