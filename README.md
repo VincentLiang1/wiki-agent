@@ -19,6 +19,8 @@ You do just two things: **drop files** and **read the summary**. If something is
 
 wiki-agent is level 3 of the Notetaker family: the Notetaker app on your phone records and transcribes, Notetaker Desktop records and converts files on your computer, and wiki-agent files what they send into your knowledge base. For how the three fit together, see [How Notetaker Fits Together](How-Notetaker-Fits-Together.md).
 
+Download: the Notetaker phone app for [iPhone (App Store)](https://apps.apple.com/app/id6824144336) · [Android (Google Play)](https://play.google.com/store/apps/details?id=tw.vli.scribe2md); for Notetaker Desktop, see the [Notetaker Desktop User Guide](https://github.com/VincentLiang1/notetaker-desktop/blob/main/README.md) (the download link is at the top).
+
 ## Requirements
 
 | | Mac | Windows |

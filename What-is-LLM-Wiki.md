@@ -111,6 +111,8 @@ Building an LLM Wiki yourself takes a fair amount of learning. With these two pr
 
 Besides meetings, you can drop whiteboard photos, scans and Office files into the same folder.
 
+Download: Notetaker for [iPhone (App Store)](https://apps.apple.com/app/id6824144336) · [Android (Google Play)](https://play.google.com/store/apps/details?id=tw.vli.scribe2md); to install Wiki Agent, see the [wiki-agent README](README.md). You can also add Notetaker Desktop to record and convert files on your computer ([Notetaker Desktop User Guide](https://github.com/VincentLiang1/notetaker-desktop/blob/main/README.md)). For how the three fit together, see [How Notetaker Fits Together](How-Notetaker-Fits-Together.md).
+
 ## What can you use it for?
 
 - "What terms did we discuss in last month's three meetings with the vendor?" The AI looks it up in your notes and sums it up

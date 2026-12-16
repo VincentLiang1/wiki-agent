@@ -111,6 +111,8 @@ PDF、Office 文件、录音先转成文字再读,转出来的中间文件不放
 
 除了会议,白板照片、扫描件、Office 文件也可以丢进同一个文件夹。
 
+下载:会议助手 [iPhone(App Store)](https://apps.apple.com/tw/app/id6824144336)、[Android(Google Play)](https://play.google.com/store/apps/details?id=tw.vli.scribe2md);Wiki Agent 的安装看〈[wiki-agent 说明](README.zh-CN.md)〉。也可以加装会议助手电脑版,在电脑上录音、转文件(〈[会议助手电脑版使用手册](https://github.com/VincentLiang1/notetaker-desktop/blob/main/README.zh-CN.md)〉)。三者怎么搭配见〈[会议助手全套服务架构](How-Notetaker-Fits-Together.zh-CN.md)〉。
+
 ## 可以拿来做什么
 
 - 「上个月跟厂商的三次会议,谈了哪些条件?」——AI 从笔记里查、整理给你

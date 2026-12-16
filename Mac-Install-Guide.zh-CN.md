@@ -112,6 +112,8 @@
 
 在 iPhone App「会议助手」、Mac 的会议助手电脑版命名过的人,另一台也认得。这是这两个 App 的功能(会议助手电脑版到 <https://github.com/VincentLiang1/notetaker-desktop/releases/latest> 下载;第 3 节的 Scribe2MD 没有这个功能),wiki-agent 不用设置;每一台都选**同一个 iCloud 云盘里的文件夹**就好。
 
+手机 App「会议助手」下载:[iPhone(App Store)](https://apps.apple.com/tw/app/id6824144336)、[Android(Google Play)](https://play.google.com/store/apps/details?id=tw.vli.scribe2md)。
+
 用 Android 的:下面的 **iCloud 云盘** 一律换成 **Google 云端硬盘**(「我的云端硬盘」最上层),手机选 Google 云端硬盘里的 `_ScribeSync`。
 
 1. Finder 打开 **iCloud 云盘**,在最上层添加文件夹 `_ScribeSync`(右键 → **添加文件夹**)。⚠️ **不可以放在 `_WikiBox` 里面**(那里的文件会被送进知识库,声纹与真名就跟着进去)

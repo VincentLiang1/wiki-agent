@@ -98,6 +98,8 @@ If nothing happens, check the log: paste `%LOCALAPPDATA%\wiki-feeder\logs` into 
 
 Speakers you have named in the Notetaker iPhone app or in Notetaker Desktop on the PC are then recognized on the other device too. This is a feature of those two apps — get Notetaker Desktop (會議助手電腦版) from <https://github.com/VincentLiang1/notetaker-desktop/releases/latest>; the Scribe2MD from step 3 doesn't include it — and wiki-agent needs no setup. Just choose **the same folder in iCloud Drive** on every device.
 
+Get the Notetaker phone app: [iPhone (App Store)](https://apps.apple.com/app/id6824144336) · [Android (Google Play)](https://play.google.com/store/apps/details?id=tw.vli.scribe2md).
+
 With Android: replace **iCloud Drive** below with **Google Drive** (top level of "My Drive"), and pick `_ScribeSync` in Google Drive on the phone.
 
 1. Open **iCloud Drive** in File Explorer and create a folder `_ScribeSync` (for voiceprints and, later, the name-correction table) at the top level. ⚠️ **Do not put it inside `_WikiBox`** (files there are sent into the knowledge base, and the voiceprints and real names would go with them)

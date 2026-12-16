@@ -1,5 +1,13 @@
 [
  {
+  "source": "7d5e0e5",
+  "date": "2026-12-16",
+  "needs_human": false,
+  "zh-Hant": "- 說明文件:README、〈什麼是 LLM Wiki〉、Mac／Windows 安裝說明第 7 節加上手機 App「會議助手」(iPhone、Android)與會議助手電腦版的下載連結\n- 不必做任何事",
+  "zh-Hans": "- 说明文档:README、〈什么是 LLM Wiki〉、Mac／Windows 安装说明第 7 节加上手机 App「会议助手」(iPhone、Android)与会议助手电脑版的下载链接\n- 不必做任何事",
+  "en": "- Docs: the README, What is an LLM Wiki? and section 7 of the Mac/Windows install guides now link to the Notetaker phone app (iPhone, Android) and Notetaker Desktop\n- Nothing to do"
+ },
+ {
   "source": "378e187",
   "date": "2026-12-13",
   "needs_human": false,
