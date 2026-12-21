@@ -17,6 +17,8 @@ wiki-agent 是一支在你电脑上常驻的小程序,替你照 Andrej Karpathy 
 
 wiki-agent 是「会议助手」全套的第 3 层:手机上的会议助手 App 负责录音与逐字稿、会议助手电脑版负责在电脑上录音与转文件,wiki-agent 把它们送来的东西整理进你的知识库。三者怎么串起来见〈[会议助手全套服务架构](How-Notetaker-Fits-Together.zh-CN.md)〉。
 
+没有常开的电脑?会议助手 App 2.0.0 起(即将推出)也可以改走「移动知识库」:手机直接送上你的 GitHub,由云端 Claude 定时整理,不用 wiki-agent。两条路的差别也在同一份说明里。
+
 下载:手机 App「会议助手」[iPhone(App Store)](https://apps.apple.com/tw/app/id6824144336)、[Android(Google Play)](https://play.google.com/store/apps/details?id=tw.vli.scribe2md);会议助手电脑版看〈[会议助手电脑版使用手册](https://github.com/VincentLiang1/notetaker-desktop/blob/main/README.zh-CN.md)〉(开头就是下载链接)。
 
 ## 需要什么

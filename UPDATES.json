@@ -1,5 +1,13 @@
 [
  {
+  "source": "a1e43a5",
+  "date": "2026-12-21",
+  "needs_human": false,
+  "zh-Hant": "- 說明文件:〈會議助手全套服務架構〉的圖與說明改版,第 3 層分成「行動知識庫」(不用電腦,即將推出)與「電腦知識庫」兩條路,加上在手機上讀 LLM Wiki;README、〈什麼是 LLM Wiki〉各補一段\n- 不必做任何事",
+  "zh-Hans": "- 说明文档:〈会议助手全套服务架构〉的图与说明改版,第 3 层分成「移动知识库」(不用电脑,即将推出)与「电脑知识库」两条路,加上在手机上读 LLM Wiki;README、〈什么是 LLM Wiki〉各补一段\n- 不必做任何事",
+  "en": "- Docs: How Notetaker Fits Together has a new diagram and text: level 3 now has two paths, Mobile LLM Wiki (no computer needed, coming soon) and Desktop LLM Wiki, plus reading your LLM Wiki on the phone; the README and What is an LLM Wiki? each gain a paragraph\n- Nothing to do"
+ },
+ {
   "source": "7d5e0e5",
   "date": "2026-12-16",
   "needs_human": false,

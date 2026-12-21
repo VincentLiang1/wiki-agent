@@ -111,6 +111,8 @@ PDF、Office 檔、錄音先轉成文字再讀,轉出來的中間檔不放進原
 
 除了會議,白板照片、掃描件、Office 檔也可以丟進同一個資料夾。
 
+**沒有常開的電腦?**會議助手 App 2.0.0 起(即將推出)可以改走「行動知識庫」:手機把錄音、文件、照片轉成 md 送上你的 GitHub,由雲端 Claude 定時整理進 LLM Wiki,不用電腦;整理好的 LLM Wiki 也能在 App 裡讀、搜尋。
+
 下載:會議助手 [iPhone(App Store)](https://apps.apple.com/tw/app/id6824144336)、[Android(Google Play)](https://play.google.com/store/apps/details?id=tw.vli.scribe2md);Wiki Agent 的安裝看〈[wiki-agent 說明](README.zh-TW.md)〉。也可以加裝會議助手電腦版,在電腦上錄音、轉檔(〈[會議助手電腦版使用手冊](https://github.com/VincentLiang1/notetaker-desktop/blob/main/README.zh-TW.md)〉)。三者怎麼搭配見〈[會議助手全套服務架構](How-Notetaker-Fits-Together.zh-TW.md)〉。
 
 ## 可以拿來做什麼
