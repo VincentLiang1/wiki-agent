@@ -53,7 +53,7 @@ Wiki Agent 的安装程序会问要不要下载 Scribe2MD(约 1 GB,选装)。没
 
 ### 在手机上读 LLM Wiki(即将推出)
 
-- 首页录音钮左边的「LLM Wiki」:索引、搜索、看页面
+- 首页底部的「LLM Wiki」:索引、搜索、看页面
 - 读的是 GitHub 上的 LLM Wiki,两条路都能读
 - 电脑知识库要先把 LLM Wiki 推上 GitHub
 - 唯读,不会改你的库;下载过的没网络也能看

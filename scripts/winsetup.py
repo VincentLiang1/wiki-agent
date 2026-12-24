@@ -673,6 +673,8 @@ def finish_wiki(w: Path, pending: str) -> None:
 # 程式分析不出來才改由 Claude 分析」;「寫的不同時要以 CLAUDE.md 為準……再次確認,使用者還是堅持他的,才以他的為準」。
 # 路徑 token:空白、反引號、括號、中文標點隔開;含 / 或 \ 才算
 _PATH_TOKEN = re.compile(r"[^\s`'\"<>()\[\]{}（）「」『』《》，、。；：！？*|]+")
+# 反引號裡的整段也當成一個路徑:路徑含空格、括號時上面那個會切斷(原件資料夾不與知識庫並排,範本寫的是完整路徑)
+_CODE_SPAN = re.compile(r"`([^`\n]+)`")
 # 中文緊貼在路徑前面(「原始資料在../Raw_Sources/」):切掉前面的中文也試一次——「原始資料/會議/」這種本來就是相對路徑,兩個都留
 _GLUED = re.compile(r"^[^\x00-\x7f]+(?=\.\.?[/\\]|~[/\\]|[A-Za-z]:[/\\]|[/\\])")
 _RAW_WORDS = ("raw", "source", "原始", "原件", "素材")
@@ -690,7 +692,7 @@ def claude_md_of(p: Path) -> Path:
 def mentioned_paths(wiki: Path, text: str) -> list[Path]:
     """CLAUDE.md 提到的路徑(相對的對知識庫資料夾解析;中文緊貼在路徑前面的切掉)。不看在不在。"""
     out: list[Path] = []
-    for tok in _PATH_TOKEN.findall(text):
+    for tok in _PATH_TOKEN.findall(text) + _CODE_SPAN.findall(text):    # 整段的排後面:原本認得出的照舊優先
         if "://" in tok or ("/" not in tok and "\\" not in tok):
             continue
         for t in (tok, _GLUED.sub("", tok)):
@@ -715,7 +717,7 @@ def raw_candidates(wiki: Path, text: str) -> list[Path]:
             if c == wiki or c in wiki.parents:
                 break
             if any(w in c.name.lower() for w in _RAW_WORDS):
-                if c.is_dir() and c not in found:
+                if os.path.isdir(c) and c not in found:    # 不用 c.is_dir():整段當路徑時名字太長會丟 OSError
                     found.append(c)
                 break
     return found

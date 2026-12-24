@@ -1031,6 +1031,65 @@ def test_name_corrections_edited_in_the_middle_still_waits_for_a_person(env):
     assert not (fwiki / ".git" / "rebase-merge").exists()
 
 
+
+PAGE = "Wiki_Pages/乙/待辦清單.md"
+TODO = "# 待辦清單\n\n## 待辦\n\n- [ ] 甲項\n- [ ] 乙項照舊版數字簽出\n- [ ] 丙項\n"
+
+
+def test_content_page_rewritten_there_and_added_to_here_is_merged(env):
+    """2026-12-24 實例(內容換成假的):人在另一台改寫了一條待辦,攝入同時在它上面加了一條新的,寄了「待人處理」;
+    人解的結果是兩邊都留。使用者:「以後應該也要照做,不要我介入」。中文路徑(core.quotepath)也要認得出來,
+    合過的頁列進摘要。"""
+    c = env["cfg"]
+    _diverge(env, PAGE, TODO, lambda b: b.replace("照舊版數字", "照新版數字(1／2／3)"),
+             lambda b: b.replace("- [ ] 乙項", "- [ ] 新來信要求的回覆\n- [ ] 乙項"))
+
+    r = ingest(c)
+
+    assert not any("待人處理" in a for a in r.alerts), r.alerts
+    assert _remote_log(env["f_remote"])[:2] == ["docs(ingest): mac", "windows 攝入"]
+    assert git("show", f"master:{PAGE}", cwd=env["f_remote"]) == TODO.replace(
+        "- [ ] 乙項照舊版數字", "- [ ] 新來信要求的回覆\n- [ ] 乙項照新版數字(1／2／3)")
+    assert r.merged == [f"FWIKI `{PAGE}`"] and not c.ingest_stop_path.exists()
+    assert f"- FWIKI `{PAGE}`" in render_summary(c, r, datetime(2026, 12, 24, 9, 0))
+
+
+def test_content_page_changed_on_the_same_line_by_both_still_waits_for_a_person(env):
+    """兩邊改了同一行:程式分不出要留哪個,照舊中止 rebase、commit 留在本機等人,絕不 --force。"""
+    c = env["cfg"]
+    fwiki = _diverge(env, PAGE, TODO, lambda b: b.replace("照舊版數字", "照新版數字"),
+                     lambda b: b.replace("照舊版數字", "照 v6 數字"))
+
+    r = ingest(c)
+
+    assert any("待人處理" in a for a in r.alerts) and not r.merged
+    assert _remote_log(env["f_remote"])[0] == "windows 攝入"
+    assert git("log", "-1", "--format=%s", cwd=fwiki).strip() == "docs(ingest): mac"
+    assert not (fwiki / ".git" / "rebase-merge").exists()
+
+
+def test_files_outside_wiki_pages_markdown_still_wait_for_a_person(env):
+    """自動合併只收 Wiki_Pages/ 底下的 .md:同樣形狀的衝突在別的檔(tools/ 的程式、svg)照舊等人。"""
+    fwiki = _diverge(env, "tools/x.md", TODO, lambda b: b.replace("照舊版數字", "照新版數字"),
+                     lambda b: b.replace("- [ ] 乙項", "- [ ] 新的\n- [ ] 乙項"))
+
+    r = ingest(env["cfg"])
+
+    assert any("待人處理" in a for a in r.alerts)
+    assert git("log", "-1", "--format=%s", cwd=fwiki).strip() == "docs(ingest): mac"
+
+
+def test_one_sided_merge_never_drops_a_line_either_side_added():
+    """一邊只加行、另一邊改寫:兩邊多出來的行都要原封不動在結果裡;兩邊都改了 base → 不接手。"""
+    from wiki_feeder.ingest import _merge_one_sided
+    base = "- b1\n- b2\n"
+    assert _merge_one_sided(base, "- b1 改\n- b2\n", "- 新\n- b1\n- b2\n- 尾\n") == "- 新\n- b1 改\n- b2\n- 尾\n"
+    assert _merge_one_sided(base, "- 新\n- b1\n- b2\n", "- b2\n") == "- 新\n- b2\n"
+    assert _merge_one_sided(base, "- b1 改\n- b2\n", "- b1\n- 夾在中間\n- b2\n") is None
+    assert _merge_one_sided(base, "- b1 改\n- b2\n", "- b1 另改\n- b2\n") is None
+    assert _merge_one_sided(base, "- 甲\n" + base, base + "- 乙\n") is None   # 兩邊都只加行:_merge_inserts 的事
+
+
 INDEX = ("# index\n\n## 最近異動\n\n- [甲/a](甲/a.md)\n- [甲/b](甲/b.md)\n- [甲/c](甲/c.md)\n\n"
          "## 頁面列表\n\n- [a](甲/a.md) — a\n- [b](甲/b.md) — b\n\n## 互動工具\n\n- 工具一\n")
 
@@ -1103,11 +1162,11 @@ def test_push_conflict_where_both_add_pages_to_the_list_is_merged(env, monkeypat
 
 
 def test_push_conflict_outside_recent_changes_still_waits_for_a_person(env, monkeypatch):
-    """另一邊改了頁面列表既有的摘要、這邊在它旁邊加了一頁:程式分不出要怎麼合,照舊中止 rebase、
-    commit 留在本機等人,絕不 --force。"""
+    """兩邊在頁面列表同一處各加了同一頁、摘要不同:程式分不出要留哪個,照舊中止 rebase、commit 留在本機等人,
+    絕不 --force。(只有一邊改、另一邊只加行的,2026-12-24 起自己合:test_content_page_*)"""
     c = env["cfg"]
     _race_on_index(env, monkeypatch, lambda t: _windows_recent(t).replace(
-        "- [a](甲/a.md) — a\n", "- [a](甲/a.md) — a(改寫過的摘要)\n"))
+        "## 頁面列表\n\n", "## 頁面列表\n\n- [履歷](會議與月報/履歷.md) — 另一台寫的摘要\n"))
     _feed(env, "履歷.txt", b"resume")
 
     r = ingest(c)
@@ -1147,8 +1206,12 @@ def test_merge_recent_page_list_inserts_dedupe_and_refuse_two_summaries_of_one_p
     assert out is not None and out.count("- [x](乙/x.md) — x\n") == 1 and "- [y](乙/y.md) — y\n" in out
     # 同一頁兩邊各寫了不同的摘要:不接手
     assert merge_recent(INDEX, same, add(INDEX, "- [x](乙/x.md) — 另一種摘要\n")) is None
-    # 一邊刪了撞在一起那段既有的行:不接手
-    assert merge_recent(INDEX, same, add(INDEX, "- [y](乙/y.md) — y\n").replace("- [a](甲/a.md) — a\n", "")) is None
+    # 一邊刪了撞在一起那段既有的行、另一邊只加行:2026-12-24 起照收刪的那邊,加的行放回原處
+    out = merge_recent(INDEX, same, add(INDEX, "- [y](乙/y.md) — y\n").replace("- [a](甲/a.md) — a\n", ""))
+    assert out is not None and "- [x](乙/x.md) — x\n- [y](乙/y.md) — y\n- [b](甲/b.md)" in out and "- [a](" not in out
+    # 兩邊都改了撞在一起那段既有的行:不接手
+    assert merge_recent(INDEX, same.replace("— a\n", "— a1\n"),
+                        add(INDEX, "- [y](乙/y.md) — y\n").replace("— a\n", "— a2\n")) is None
 
 
 def test_push_failure_after_commit_is_not_reingested(env, monkeypatch):

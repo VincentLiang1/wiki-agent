@@ -53,7 +53,7 @@ The Wiki Agent installer offers to download Scribe2MD (about 1 GB, optional). Wi
 
 ### Read your LLM Wiki on the phone (coming soon)
 
-- The LLM Wiki button left of Record: index, search, pages
+- The LLM Wiki button at the bottom of the home screen: index, search, pages
 - Reads the LLM Wiki on GitHub, so both paths work
 - With Desktop LLM Wiki, push the wiki to GitHub first
 - Read-only, never changes your wiki; downloaded pages work offline

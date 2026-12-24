@@ -78,6 +78,31 @@ def test_originals_folder_elsewhere_is_written_as_a_full_path(tmp_path):
     assert ws.raw_candidates(wiki, text) == [raw.resolve()]
 
 
+@pytest.mark.parametrize("lang", LANGS)
+@pytest.mark.parametrize("parent", ["Other Place", "Files (old)", "我的 資料"])
+def test_originals_folder_with_spaces_in_its_path_is_read_back(tmp_path, lang, parent):
+    """完整路徑含空格、括號:重跑安裝讀得回同一個原件資料夾與入口(2026-12-24 Windows 收尾實走:讀不回來,
+    預設值變成知識庫旁邊的 Raw_Sources,一路按 Enter 就另建一個空的)。"""
+    i18n.set_lang(lang)
+    wiki, raw = tmp_path / "a" / "WIKI", tmp_path / parent / "Raw_Sources"
+    raw.mkdir(parents=True)
+    ws.scaffold_wiki(wiki, raw, PENDING)
+    text = (wiki / "CLAUDE.md").read_text(encoding="utf-8")
+    assert ws.raw_candidates(wiki, text) == [raw.resolve()]
+    assert ws.claude_md_folders(raw, wiki, text) == (folder_names(raw), PENDING)
+
+
+def test_code_spans_that_are_not_paths_do_not_confuse_the_reader(tmp_path):
+    """反引號裡是指令、很長的一段話:不當成原件資料夾,也不讓安裝中斷;自訂的入口名含空格也讀得到。"""
+    wiki, raw = tmp_path / "WIKI", tmp_path / "Raw_Sources"
+    (raw / "My inbox").mkdir(parents=True)
+    wiki.mkdir()
+    text = (f"`../Raw_Sources/`、`mv ../Raw_Sources/x.pdf Wiki_Pages/`、`see raw/{'很長' * 200} and more`\n"
+            "`../Raw_Sources/My inbox/`\n")
+    assert ws.raw_candidates(wiki, text) == [raw.resolve()]
+    assert ws.claude_md_folders(raw, wiki, text)[1] == "My inbox"
+
+
 def test_index_headings_match_the_rules(tmp_path):
     """index.md 的兩個標題跟規則寫的一樣(最近異動的自動合併認得繁中那個標題,ingest.RECENT_HEADING)。"""
     from wiki_feeder.ingest import RECENT_HEADING

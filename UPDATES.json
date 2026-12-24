@@ -1,5 +1,13 @@
 [
  {
+  "source": "0f11541",
+  "date": "2026-12-24",
+  "needs_human": false,
+  "zh-Hant": "- 說明文件:〈什麼是 LLM Wiki〉改版,加上只用手機就能建(會議助手 App 2.0.0,即將推出)、用電腦整理要裝 wiki-agent、規則檔 CLAUDE.md 的精簡範例換成現在的內容;〈會議助手全套服務架構〉的 LLM Wiki 鈕位置改寫成首頁底部\n- 知識庫推送時跟別處的修改撞在同一頁:一邊只加新行、另一邊改的,程式自己合併、照常推上去,摘要信會列出合過哪一頁(兩邊改到同一行才請你處理)\n- 原件資料夾不跟知識庫並排、路徑又有空格時,重跑安裝讀得回原本的位置\n- 不必做任何事",
+  "zh-Hans": "- 说明文档:〈什么是 LLM Wiki〉改版,加上只用手机就能建(会议助手 App 2.0.0,即将推出)、用电脑整理要装 wiki-agent、规则文件 CLAUDE.md 的精简范例换成现在的内容;〈会议助手全套服务架构〉的 LLM Wiki 钮位置改写成首页底部\n- 知识库推送时跟别处的修改撞在同一页:一边只加新行、另一边改的,程序自己合并、照常推上去,摘要信会列出合过哪一页(两边改到同一行才请你处理)\n- 原件文件夹不跟知识库并排、路径又有空格时,重跑安装读得回原本的位置\n- 不必做任何事",
+  "en": "- Docs: What is an LLM Wiki? is rewritten: you can now build one with just your phone (Notetaker app 2.0.0, coming soon), organizing on a computer needs wiki-agent, and the short CLAUDE.md example matches the current rules; How Notetaker Fits Together now says the LLM Wiki button is at the bottom of the home screen\n- When a push collides with changes made elsewhere on the same page and one side only added lines while the other changed them, the program merges them itself and pushes as usual; the summary email lists the merged pages (you are only asked when both sides changed the same line)\n- If your originals folder is not next to the knowledge base and its path has spaces, running setup again finds it again\n- Nothing to do"
+ },
+ {
   "source": "ffe7367",
   "date": "2026-12-24",
   "needs_human": false,

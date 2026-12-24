@@ -307,6 +307,9 @@ class IngestReport:
     outcomes: list[Outcome] = field(default_factory=list)
     alerts: list[str] = field(default_factory=list)
     locked: bool = False
+    # 推送前跟遠端自動合併過的內容頁(補推、收拾上一輪的 rebase 時;攝入當輪的記在那一筆的 notes):
+    # 不是警示(不必人處理),摘要另列一節讓人事後看一眼(使用者 2026-12-24)
+    merged: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -477,22 +480,24 @@ def _net_git(rc: RepoConfig):
     return lambda *a: run_net(["git", *a], NET_TIMEOUT, cwd=rc.repo_dir, text=True, env=env)
 
 
-def push(cfg: Config, rc: RepoConfig) -> None:
+def push(cfg: Config, rc: RepoConfig) -> list[str]:
     """絕不 --force:被拒就 fetch + rebase origin/<branch> 再推。只在本機的 commit 全都驗證過時呼叫。
+    回傳 rebase 時自動合併過的內容頁(給摘要列出來,_finish_rebase_on_recent)。
 
     暫時性失敗(斷網、鎖檔、rebase 還沒開始就失敗)等一下重試,次數用完只是「下一輪再推」;
     停在 rebase 中、index.md 最近異動也接不住的才是真正的衝突,中止 rebase、等人(gitsync)。"""
     err = ""
+    merged: list[str] = []
     for i in range(cfg.push_retries):
         if i:
             heartbeat(cfg.ingest_lock_path)
         p = run_net(["git", "push", "-q", "origin", f"HEAD:{rc.branch}"], NET_TIMEOUT,
                     cwd=rc.repo_dir, text=True)
         if p.returncode == 0:
-            return
+            return merged
         err = (p.stderr or "").strip()
         state, why = gitsync.rebase_onto_remote(rc.repo_dir, rc.branch, _net_git(rc),
-                                                lambda: _finish_rebase_on_recent(rc))
+                                                lambda: _finish_rebase_on_recent(rc, merged))
         if state == gitsync.CONFLICT:
             raise IngestError(L("{repo} rebase 失敗,commit 留在本機待人處理:{err}", repo=rc.repo_dir.name,
                                 err=why))
@@ -512,7 +517,7 @@ def push(cfg: Config, rc: RepoConfig) -> None:
 MANUAL_REBASE_ALERT = 3600   # 人開始的 rebase 停著超過這麼久(秒)才警示:攝入一直暫停,別讓它安靜地停一整天
 
 
-def recover_rebase(cfg: Config, rc: RepoConfig) -> bool:
+def recover_rebase(cfg: Config, rc: RepoConfig, merged: list[str] | None = None) -> bool:
     """每輪開頭看庫是不是停在 rebase 中途。回傳 True = 有人正在處理,這輪整輪不碰(不補推、不攝入)。
 
     wiki-feeder 自己做到一半被砍的(gitsync 的記號還在):收拾掉,不讓半途的 rebase 卡住之後每一輪
@@ -534,7 +539,7 @@ def recover_rebase(cfg: Config, rc: RepoConfig) -> bool:
         log.info(L("%s:有人正在 rebase,這輪不攝入、不推送"), repo.name)
         return True
     orig = gitsync.orig_head(repo)
-    if orig and orig == _verified(cfg).get(rc.key) and _finish_rebase_on_recent(rc):
+    if orig and orig == _verified(cfg).get(rc.key) and _finish_rebase_on_recent(rc, merged):
         gitsync.clear_mark(repo)
         mark_verified(cfg, rc)
         log.info(L("%s:上一輪停在 rebase 中途,已照最近異動合併做完"), repo.name)
@@ -612,11 +617,44 @@ def _merge_inserts(base: str, upstream: str, mine: str) -> str | None:
     return "".join(out)
 
 
+def _ends(base: list[str], other: list[str]) -> tuple[list[str], list[str]] | None:
+    """other = 段首插入幾行 + base 原封不動 + 段尾插入幾行 → (段首, 段尾);否則 None。"""
+    for k in range(len(other) - len(base) + 1):
+        if other[k:k + len(base)] == base:
+            return other[:k], other[k + len(base):]
+    return None
+
+
+def _merge_one_sided(base: str, upstream: str, mine: str) -> str | None:
+    """一段衝突裡只有一邊改了 base,另一邊只在段首、段尾加了新行:改的那邊整段照收,加的行放回原處。
+    2026-12-24 實例:人在 FWIKI 改寫了一條待辦,攝入同時在它上面加了一條新的,兩邊都要留。
+    兩邊都改到 base,或插在對方改寫的行中間 → None(照舊等人)。"""
+    def lines(t: str) -> list[str]:
+        return [x if x.endswith("\n") else x + "\n" for x in t.splitlines(keepends=True)]
+
+    b, u, m = lines(base), lines(upstream), lines(mine)
+    m_ends, u_ends = _ends(b, m), _ends(b, u)
+    if m_ends is not None and u_ends is None:
+        out = m_ends[0] + u + m_ends[1]
+    elif u_ends is not None and m_ends is None:
+        out = u_ends[0] + m + u_ends[1]
+    else:
+        return None      # 兩邊都只加行是 _merge_inserts 的事(它不收的,例如同一頁兩種摘要,這裡也不收)
+    # 照構造,兩邊多出來的每一行都原封不動在結果裡:攝入那筆不會藉合併刪掉遠端的內容(大量刪減的驗證在 rebase
+    # 後不重跑);test_one_sided_merge_never_drops_a_line_either_side_added 釘著
+    return "".join(out)
+
+
+def _merge_chunk(base: str, upstream: str, mine: str) -> str | None:
+    return _merge_inserts(base, upstream, mine) or _merge_one_sided(base, upstream, mine)
+
+
 _CONFLICT = ("<<<<<<< upstream\n", "||||||| base\n", "=======\n", ">>>>>>> mine\n")
 
 
 def _merge_rest(base: str, upstream: str, mine: str) -> str | None:
-    """index.md 最近異動以外的部分:git merge-file 合,撞在同一處的每一段都要兩邊只插入新行才接手(_merge_inserts)。"""
+    """git merge-file 三方合併,撞在同一處的每一段都要接得住才接手:兩邊只插入新行(_merge_inserts),
+    或只有一邊改、另一邊只在段首段尾加行(_merge_one_sided)。index.md 最近異動以外的部分與內容頁都用它。"""
     with tempfile.TemporaryDirectory() as d:
         paths = []
         for name, text in zip(("base", "upstream", "mine"), (base, upstream, mine)):
@@ -637,7 +675,7 @@ def _merge_rest(base: str, upstream: str, mine: str) -> str | None:
         elif k in (1, 2) and chunk is not None and part == k - 1:
             part = k
         elif k == 3 and chunk is not None and part == 2:
-            merged = _merge_inserts("".join(chunk[1]), "".join(chunk[0]), "".join(chunk[2]))
+            merged = _merge_chunk("".join(chunk[1]), "".join(chunk[0]), "".join(chunk[2]))
             if merged is None:
                 return None
             out.append(merged)
@@ -682,16 +720,27 @@ def merge_appended(base: str, upstream: str, mine: str) -> str | None:
 
 
 MERGERS = {RECENT_INDEX: merge_recent, APPEND_ONLY: merge_appended}
+PAGES = MANAGED_ROOT   # 內容頁:Wiki_Pages/ 底下的 .md(index.md 走 merge_recent)
 
 
-def _finish_rebase_on_recent(rc: RepoConfig) -> bool:
+def _merger(f: str):
+    if f in MERGERS:
+        return MERGERS[f]
+    if f.startswith(PAGES) and f.endswith(".md"):
+        return _merge_rest
+    return None
+
+
+def _finish_rebase_on_recent(rc: RepoConfig, merged: list[str] | None = None) -> bool:
     """rebase 停在衝突上:衝突的檔全都合得起來(MERGERS)就自己解掉、繼續 rebase。
 
     兩邊各自推新頁時,index.md 的最近異動一定撞在同一處(每次都是頂端加一筆、尾巴擠一筆)。2026-10-19 實例:
     Windows 改講義與 Mac 攝入履歷同一分鐘推,履歷那筆卡在本機三個小時等人解。
     音譯對照 asr-name-corrections.md 每場會議在檔尾加一行,兩邊同時攝入一定撞在檔尾。2026-10-28 12:55 實例:
     Windows 攝入 PQC 研討會、Mac 攝入集團AI 進度報告同一分鐘推,寄了「待人處理」,人解的結果就是兩行都留。
-    其他檔、其他段落、改到既有行的衝突照舊等人。
+    內容頁(Wiki_Pages/ 底下的 .md)撞在同一處:一邊只加行、或只有一邊改,兩邊都留(_merge_rest;使用者 2026-12-24
+    「以後應該也要照做,不要我介入」)。合過的內容頁記進 merged,摘要列出來讓人事後看。
+    兩邊改到同一行、圖檔與其他檔的衝突照舊等人。
     """
     repo = rc.repo_dir
 
@@ -699,25 +748,30 @@ def _finish_rebase_on_recent(rc: RepoConfig) -> bool:
         return subprocess.run(["git", *a], cwd=repo, capture_output=True, text=True, encoding="utf-8",
                               env=dict(os.environ, GIT_EDITOR="true"))
 
+    pages: list[str] = []
     for _ in range(REBASE_MAX_STEPS):
         if not gitsync.rebasing(repo):
             return False       # 不是停在 rebase 上
-        conflicted = g("diff", "--name-only", "--diff-filter=U").stdout.splitlines()
-        if not conflicted or any(f not in MERGERS for f in conflicted):
+        # 內容頁的路徑是中文:預設 core.quotepath 會印成 "Wiki_Pages/\350..."、認不出是 Wiki_Pages/ 底下的
+        conflicted = g("-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=U").stdout.splitlines()
+        if not conflicted or any(_merger(f) is None for f in conflicted):
             return False
         for f in conflicted:
             blobs = [g("show", f":{n}:{f}") for n in (1, 2, 3)]
             if any(b.returncode != 0 for b in blobs):
                 return False
             # rebase 時 :2: 是遠端(加上已經重放好的),:3: 是正在重放的這一筆
-            merged = MERGERS[f](blobs[0].stdout, blobs[1].stdout, blobs[2].stdout)
-            if merged is None:
+            text = _merger(f)(blobs[0].stdout, blobs[1].stdout, blobs[2].stdout)
+            if text is None:
                 return False
-            (repo / f).write_text(merged, encoding="utf-8", newline="\n")   # Windows 預設寫 CRLF
+            (repo / f).write_text(text, encoding="utf-8", newline="\n")   # Windows 預設寫 CRLF
             if g("add", "--", f).returncode != 0:
                 return False
+        pages += [f"{repo.name} `{f}`" for f in conflicted if f not in MERGERS and f"{repo.name} `{f}`" not in pages]
         if g("rebase", "--continue").returncode == 0:
             log.info(L("%s:rebase 只撞在可以自動合併的地方(%s),已自動合併"), repo.name, "、".join(conflicted))
+            if merged is not None:
+                merged += [p for p in pages if p not in merged]
             return True
     return False
 
@@ -848,7 +902,7 @@ def ingest(cfg: Config) -> IngestReport:
                 # 在算「沒驗證過的 commit」與補推之前:停在 rebase 中途的話 HEAD 是游離的,兩者都會誤判
                 for rc in cfg.repos:
                     try:
-                        busy = recover_rebase(cfg, rc) or busy
+                        busy = recover_rebase(cfg, rc, report.merged) or busy
                     except IngestError as e:
                         report.alerts.append(str(e))
                         busy = True
@@ -861,7 +915,7 @@ def ingest(cfg: Config) -> IngestReport:
                     try:
                         if git(rc.repo_dir, "rev-list", "--count", f"origin/{rc.branch}..HEAD") != "0":
                             heartbeat(cfg.ingest_lock_path)   # 推送被拒會重試,一個庫最久要半小時
-                            push(cfg, rc)
+                            report.merged += push(cfg, rc)
                     except IngestError as e:
                         report.alerts.append(str(e))
                 # 捷徑寫的 X.json 排最後:主檔攝入時要從 _待處理/ 讀它寫進提示
@@ -914,10 +968,10 @@ def ingest(cfg: Config) -> IngestReport:
         log.warning(L("清轉寫快取失敗:%s"), e)
     new = [m for m in report.alerts if _alert(cfg, m)]
     # 只有規則異動也寄一封:要在下一筆攝入撞上新規則之前就讓人知道(使用者 2026-12-06)
-    if report.outcomes or new or rulewatch.pending(cfg):
+    if report.outcomes or new or report.merged or rulewatch.pending(cfg):
         try:
             # 摘要只列 24 小時內第一次出現的警示(推送一直失敗這類,不必每分鐘報一次)
-            post_summary(cfg, IngestReport(report.outcomes, new))
+            post_summary(cfg, IngestReport(report.outcomes, new, merged=report.merged))
         except Exception as e:  # noqa: BLE001 —— 摘要發不出去不影響已完成的攝入
             log.error(L("當日摘要發佈失敗:%s"), e)
             _alert(cfg, L("當日摘要發佈失敗:{e}", e=e))
@@ -1710,7 +1764,7 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
     for rc in cfg.repos:
         if not held and any(c["repo"] == rc.repo_dir.name for c in commits):
             try:
-                push(cfg, rc)
+                notes += [L("推送前跟遠端自動合併:{page}(兩邊的內容都留,看一下就好)", page=m) for m in push(cfg, rc)]
             except IngestError as e:
                 # commit 已在本機:這筆算完成(重跑會重複攝入),下一輪開頭補推
                 report.alerts.append(str(e))
@@ -2148,6 +2202,10 @@ def render_summary(cfg: Config, report: IngestReport, when: datetime) -> str:
         lines.append(L("### 失敗與警示"))
         lines += [L("- **{name}**:{notes}", name=o.name, notes=o.error) for o in failed]
         lines += [f"- {a}" for a in report.alerts if not any(o.error and o.error in a for o in failed)]
+        lines.append("")
+    if report.merged:
+        lines.append(L("### 推送前跟遠端自動合併(兩邊的內容都留,看一下就好)"))
+        lines += [f"- {m}" for m in report.merged]
         lines.append("")
     done = [o for o in report.outcomes if o.status == "done"]
     if done:
