@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -21,17 +23,6 @@ def _mod(name: str):
 
 
 ws = _mod("winsetup")
-
-
-def _fake_claude(writes: dict[str, str], seen: list):
-    def run(args, cwd, input, **k):
-        seen.append((args, input))
-        for rel, text in writes.items():
-            p = Path(cwd) / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(text, encoding="utf-8")
-        return subprocess.CompletedProcess(args, 0, json.dumps({"result": "建好了"}), "")
-    return run
 
 
 def test_defaults_find_an_existing_wiki_and_build_new_ones_in_home_llmwiki(tmp_path):
@@ -50,41 +41,32 @@ def test_defaults_find_an_existing_wiki_and_build_new_ones_in_home_llmwiki(tmp_p
     assert ws.mail_default({}) == ""
 
 
-def test_new_wiki_is_built_from_the_handout_prompt_with_file_tools_only(tmp_path):
+def test_new_wiki_gets_the_fixed_rules_without_claude(tmp_path):
+    """新建知識庫:程式直接寫入固定範本(使用者 2026-12-24),內容每次一樣、不叫 claude、不花額度。"""
     wiki, raw = tmp_path / "LLMWIKI" / "WIKI", tmp_path / "LLMWIKI" / "Raw_Sources"
-    seen = []
-    ok, said = ws.scaffold_wiki(Path("/x/claude"), wiki, raw, False,
-                                run=_fake_claude({"CLAUDE.md": "# 規則\n", "Wiki_Pages/index.md": "# 索引\n"}, seen))
-    assert ok and "建好了" in said
-    assert (raw / "_Pending").is_dir() and not (raw / "_待處理").exists()   # 新安裝一律英文(使用者 2026-10-24)
-    ((args, prompt),) = seen
-    assert "Bash" not in " ".join(args) and "--dangerously-skip-permissions" not in args
-    assert args[args.index("--setting-sources") + 1] == "user,project"   # 不讀朋友庫裡的 settings.local.json(§6.2)
-    assert "../Raw_Sources/" in prompt and "\\" not in prompt              # Mac 的路徑寫法
-    assert "_Pending/" in prompt and "_待處理" not in prompt                # 講義寫實際建的資料夾
-    assert "[[名稱]]" in prompt and "不要停下來問" in prompt and "不要執行 git" in prompt
-    assert "已經有的檔" not in prompt                                       # 空資料夾不必多講
-    assert "..\\Raw_Sources\\" in ws.handout_prompt(wiki, raw, True)       # Windows 照講義原文
+    raw.mkdir(parents=True)
+    assert ws.scaffold_wiki(wiki, raw, "_Pending") == ["CLAUDE.md", "Wiki_Pages/index.md"]
+    text = (wiki / "CLAUDE.md").read_text(encoding="utf-8")
+    assert text.startswith("# LLM Wiki 的規則\n") and text.count(ws.GIT_HEADING) == 1      # 代管 git 那一節接在後面
+    assert "`../Raw_Sources/_Pending/` 是新檔入口" in text and "Raw_Sources/群組/原件檔名" in text
+    assert "## 最近異動" in (wiki / "Wiki_Pages" / "index.md").read_text(encoding="utf-8")
+    again = tmp_path / "again"
+    (again / "WIKI").mkdir(parents=True)
+    ws.scaffold_wiki(again / "WIKI", again / "Raw_Sources", "_Pending")
+    assert (again / "WIKI" / "CLAUDE.md").read_text(encoding="utf-8") == text                # 每次一樣
 
 
 def test_scaffold_never_overwrites_what_was_already_there(tmp_path):
-    """資料夾裡已經有頁(只是缺 CLAUDE.md):claude 改到、刪掉的照原樣寫回;提示也明講不要動。"""
+    """資料夾裡已經有東西(只是缺 CLAUDE.md):只補缺的,原本的一個位元組都不變。"""
     wiki, raw = tmp_path / "WIKI", tmp_path / "Raw_Sources"
     (wiki / "Wiki_Pages").mkdir(parents=True)
-    (wiki / "Wiki_Pages" / "index.md").write_text("# 我原本的索引\n", encoding="utf-8")
-    seen = []
-    ok, said = ws.scaffold_wiki(Path("/x/claude"), wiki, raw, False,
-                                run=_fake_claude({"CLAUDE.md": "# 規則\n", "Wiki_Pages/index.md": "# 被蓋掉\n"}, seen))
-    assert ok and "還原" in said
-    assert (wiki / "Wiki_Pages" / "index.md").read_text(encoding="utf-8") == "# 我原本的索引\n"
-    assert (wiki / "CLAUDE.md").is_file()
-    assert "已經有的檔一個都不要改" in seen[0][1]
-
-
-def test_scaffold_that_builds_nothing_is_reported(tmp_path):
-    ok, said = ws.scaffold_wiki(Path("/x/claude"), tmp_path / "WIKI", tmp_path / "Raw_Sources", False,
-                                run=_fake_claude({}, []))
-    assert not ok and "CLAUDE.md" in said
+    mine = "# 我原本的索引\r\n".encode("utf-8")
+    (wiki / "Wiki_Pages" / "index.md").write_bytes(mine)
+    assert ws.scaffold_wiki(wiki, raw, "_Pending") == ["CLAUDE.md"]
+    assert (wiki / "Wiki_Pages" / "index.md").read_bytes() == mine
+    before = (wiki / "CLAUDE.md").read_bytes()
+    assert ws.scaffold_wiki(wiki, raw, "_Pending") == []
+    assert (wiki / "CLAUDE.md").read_bytes() == before
 
 
 def test_git_section_is_appended_once_and_keeps_the_existing_rules(tmp_path):
@@ -98,21 +80,48 @@ def test_git_section_is_appended_once_and_keeps_the_existing_rules(tmp_path):
 
 
 def test_ask_wiki_builds_missing_folders_and_never_rebuilds_an_existing_claude_md(tmp_path, monkeypatch):
-    """全部直接按 Enter:預設的資料夾不存在就建、照講義建 CLAUDE.md、補 git 那一節。已經有 CLAUDE.md 的不再叫 claude。"""
-    monkeypatch.setattr("builtins.input", lambda *_: "")
-    calls = []
-    monkeypatch.setattr(ws, "scaffold_wiki", lambda claude, w, r, windows: (
-        calls.append(w), (w / "CLAUDE.md").write_text("# 新規則\n", encoding="utf-8"), (True, "ok"))[-1])
+    """全部直接按 Enter:預設的資料夾不存在就建、寫入固定範本(含 git 那一節)。已經有 CLAUDE.md 的不再寫。"""
+    asked = _answers(monkeypatch, "", "", "", "")       # 知識庫、建立、原件資料夾、建立;範本與 git 那一節不必再問
     wiki = ws.default_wiki(tmp_path)
-    w, r = ws.ask_wiki(str(wiki), Path("/x/claude"), False)
-    assert (w, r) == (str(wiki), str(tmp_path / "LLMWiki" / "Raw_Sources"))
-    assert (Path(r) / "_Pending").is_dir() and calls == [wiki]
+    w, r = ws.ask_wiki(str(wiki))
+    assert (w, r) == (str(wiki), str(tmp_path / "LLMWiki" / "Raw_Sources")) and len(asked) == 4
+    assert (Path(r) / "_Pending").is_dir()
     assert ws.GIT_HEADING in (wiki / "CLAUDE.md").read_text(encoding="utf-8")
 
     (wiki / "CLAUDE.md").write_text("# 原本的\n", encoding="utf-8")
-    ws.ask_wiki(str(wiki), Path("/x/claude"), False)
-    assert calls == [wiki]                                                   # 沒有再叫 claude
-    assert (wiki / "CLAUDE.md").read_text(encoding="utf-8").startswith("# 原本的\n")
+    _answers(monkeypatch, "", "", "")                   # 知識庫、原件資料夾、補 git 那一節(預設要)
+    ws.ask_wiki(str(wiki))
+    text = (wiki / "CLAUDE.md").read_text(encoding="utf-8")
+    assert text.startswith("# 原本的\n") and text.count(ws.GIT_HEADING) == 1      # 不重寫,只在最後補 git 那一節
+
+
+def test_the_phone_apps_originals_folder_is_refused(tmp_path, monkeypatch, capsys):
+    """原件資料夾不可是手機 App 的(使用者 2026-12-24):App 用 _pending/ 暫放原件,不分大小寫的磁碟上就是這裡的 _Pending,
+    自動攝入會把 App 還沒同步完的原件拿走。認得 App 的收據、原名剛好 _pending 的資料夾、App 的 iCloud 容器、
+    雲端同步資料夾裡的 LLM_Wiki/Raw_Sources;電腦上自己建的 LLM_Wiki/Raw_Sources、只有 _Pending 的不算。"""
+    monkeypatch.setattr(ws, "sync_kind_of", lambda p: None)
+    app = tmp_path / "app"
+    app.mkdir()
+    assert not ws.app_originals(app)
+    (app / "_Pending").mkdir()
+    assert not ws.app_originals(app)                                 # 不分大小寫的磁碟上 is_dir("_pending") 也是真的
+    (app / "_moved.jsonl").write_text("", encoding="utf-8")
+    assert ws.app_originals(app)
+    other = tmp_path / "other"
+    (other / "_pending").mkdir(parents=True)
+    assert ws.app_originals(other)
+    local = tmp_path / "LLM_Wiki" / "Raw_Sources"
+    local.mkdir(parents=True)
+    assert not ws.app_originals(local)
+    assert ws.app_originals(local, sync_kind=lambda p: "gdrive")
+    assert ws.app_originals(tmp_path / "Mobile Documents" / "iCloud~tw~vli~scribe2md" / "Documents" / "x")
+
+    wiki = tmp_path / "W" / "WIKI"
+    good = tmp_path / "W" / "Raw_Sources"
+    _answers(monkeypatch, "", "", str(other), str(good), "")       # 知識庫、建立、App 的(擋下)、另選、建立
+    w, r = ws.ask_wiki(str(wiki))
+    assert r == str(good) and os.listdir(other) == ["_pending"]           # App 的資料夾沒被動到
+    assert "手機會議助手 App 的原件資料夾" in capsys.readouterr().out
 
 
 def test_md_cache_is_kept_out_of_the_version_history(tmp_path):
@@ -122,32 +131,17 @@ def test_md_cache_is_kept_out_of_the_version_history(tmp_path):
     assert (tmp_path / ".gitignore").read_text(encoding="utf-8") == "*.tmp\n.md_cache/\n"
 
 
-def test_wikilink_check_looks_at_pages_not_the_rule_that_forbids_it(tmp_path):
-    """CLAUDE.md 寫著「禁止 [[名稱]]」不算;頁面裡出現才提醒。"""
-    pages = {"CLAUDE.md": "禁止 [[名稱]]\n", "Wiki_Pages/index.md": "# 索引\n"}
-    ok, said = ws.scaffold_wiki(Path("/x/claude"), tmp_path / "W", tmp_path / "R", False, run=_fake_claude(pages, []))
-    assert ok and "[[" not in said
-    pages["Wiki_Pages/index.md"] = "見 [[某頁]]\n"
-    ok, said = ws.scaffold_wiki(Path("/x/claude"), tmp_path / "W2", tmp_path / "R", False, run=_fake_claude(pages, []))
-    assert ok and "[[" in said
-
-
 # -- 三種語言:知識庫用安裝時選的語言建;代管 git 那一節認得三種寫法的標題 ------------------------------
 
-def test_english_handout_prompt_asks_for_an_english_wiki(tmp_path):
-    """資料夾名(_Pending、Wiki_Pages、index.md)是程式寫死的,照原樣(.md_cache 2026-10-29 起不再叫 claude 建:轉寫由 wiki-feeder 做,§4.8)。"""
+def test_english_install_writes_english_rules(tmp_path):
+    """照安裝語言選範本:英文的那份(含接在後面的 git 一節)沒有中文字、沒有全形標點。"""
     from wiki_feeder import i18n
     i18n.set_lang("en")
     wiki, raw = tmp_path / "LLMWIKI" / "WIKI", tmp_path / "LLMWIKI" / "Raw_Sources"
-    prompt = ws.handout_prompt(wiki, raw, False)
-    assert "English" in prompt and "Markdown" in prompt and "繁體中文" not in prompt
-    assert "../Raw_Sources/" in prompt and "../Raw_Sources/_Pending/" in prompt and "\\" not in prompt
-    for kept in ("Wiki_Pages/", "index.md", "CLAUDE.md", "[[", "git"):
-        assert kept in prompt
-    assert "..\\Raw_Sources\\" in ws.handout_prompt(wiki, raw, True)
-    assert not any("一" <= ch <= "鿿" for ch in prompt)
-    keep = ws.L(ws.KEEP_EXISTING)                                            # 已經有的檔不要動:也是英文
-    assert keep.startswith("\n") and keep.strip() and not any("一" <= ch <= "鿿" for ch in keep)
+    ws.scaffold_wiki(wiki, raw, "_Pending")
+    text = (wiki / "CLAUDE.md").read_text(encoding="utf-8") + (wiki / "Wiki_Pages" / "index.md").read_text(encoding="utf-8")
+    assert text.startswith("# LLM Wiki rules\n") and "`../Raw_Sources/_Pending/`" in text
+    assert not re.search(r"[㐀-鿿！-｠　-〿]", text)
 
 
 def test_english_git_section_uses_the_english_commit_format(tmp_path):
@@ -189,7 +183,7 @@ def test_git_section_heading_in_any_language_counts_as_present(tmp_path, monkeyp
     assert i18n.get_lang() == "zh-Hant" and not ws.add_git_section(wiki)
     assert ws.GIT_HEADING not in (wiki / "CLAUDE.md").read_text(encoding="utf-8")
     monkeypatch.setattr("builtins.input", lambda *_: "")                     # ask_wiki 也不再問要不要補
-    ws.ask_wiki(str(wiki), None, False)
+    ws.ask_wiki(str(wiki))
     assert ws.GIT_HEADING not in (wiki / "CLAUDE.md").read_text(encoding="utf-8")
 
 
@@ -286,7 +280,7 @@ def test_existing_wiki_takes_everything_from_claude_md_with_one_confirmation(tmp
     w, r = _library(tmp_path, "原始資料在 ../Raw_Sources/,入口 ../Raw_Sources/_待處理/\n")
     monkeypatch.setattr(ws, "claude_find_raw", _no_claude)
     asked = _answers(monkeypatch, "", "", "", "")            # 有知識庫、CLAUDE.md 用預設、對、補 git 那一節
-    got = ws.ask_library(str(tmp_path / "new"), w, Path("/x/claude"), False)
+    got = ws.ask_library(str(tmp_path / "new"), w, Path("/x/claude"))
     assert got == (str(w.resolve()), str(r.resolve()), {k: v for k, v in ws.LEGACY.items()})
     assert (r / "_待處理").is_dir() and not (r / "_Pending").exists()
     assert len(asked) == 4 and ws.GIT_HEADING in (w / "CLAUDE.md").read_text(encoding="utf-8")
@@ -300,11 +294,11 @@ def test_a_different_answer_is_asked_again_and_claude_md_wins_by_default(tmp_pat
     monkeypatch.setattr(ws, "claude_find_raw", _no_claude)
     # 不對 → 選別的 → 改用 CLAUDE.md 的?Enter → 入口照預設 → 不補 git 一節
     _answers(monkeypatch, "", "", "n", str(mine), "", "", "n")
-    assert ws.ask_library("", w, None, False)[1] == str(r.resolve())
+    assert ws.ask_library("", w, None)[1] == str(r.resolve())
     _answers(monkeypatch, "", "", "n", str(mine), "n", "", "n")    # 堅持用自己的
-    assert ws.ask_library("", w, None, False)[1] == str(mine.resolve())
+    assert ws.ask_library("", w, None)[1] == str(mine.resolve())
     asked = _answers(monkeypatch, "", "", "n", str(r), "", "n")    # 改來改去還是選回 CLAUDE.md 的:不必再確認
-    assert ws.ask_library("", w, None, False)[1] == str(r.resolve()) and len(asked) == 6
+    assert ws.ask_library("", w, None)[1] == str(r.resolve()) and len(asked) == 6
 
 
 def test_a_different_inbox_is_asked_again_and_claude_md_wins_by_default(tmp_path, monkeypatch):
@@ -312,10 +306,10 @@ def test_a_different_inbox_is_asked_again_and_claude_md_wins_by_default(tmp_path
     monkeypatch.setattr(ws, "claude_find_raw", _no_claude)
     # 不對 → 原件資料夾照舊 → 入口打 new → 改用 CLAUDE.md 的 inbox?Enter → 不補 git
     _answers(monkeypatch, "", "", "n", "", "new", "", "n")
-    assert ws.ask_library("", w, None, False)[2][ws.PENDING] == "inbox"
+    assert ws.ask_library("", w, None)[2][ws.PENDING] == "inbox"
     assert (r / "inbox").is_dir() and not (r / "new").exists()
     _answers(monkeypatch, "", "", "n", "", "../x", "new", "n", "n")   # 打錯再問;堅持用 new
-    assert ws.ask_library("", w, None, False)[2][ws.PENDING] == "new" and (r / "new").is_dir()
+    assert ws.ask_library("", w, None)[2][ws.PENDING] == "new" and (r / "new").is_dir()
 
 
 def test_claude_reads_claude_md_only_when_the_program_cannot(tmp_path, monkeypatch):
@@ -336,15 +330,13 @@ def test_claude_reads_claude_md_only_when_the_program_cannot(tmp_path, monkeypat
 
     monkeypatch.setattr(ws, "claude_find_raw", lambda claude, wiki: r.resolve())
     _answers(monkeypatch, "", "", "", "")
-    assert ws.ask_library("", w, Path("/x/claude"), False)[1] == str(r.resolve())
+    assert ws.ask_library("", w, Path("/x/claude"))[1] == str(r.resolve())
 
 
 def test_no_wiki_yet_goes_to_the_new_wiki_questions(tmp_path, monkeypatch):
-    """找不到現成的知識庫:第一題預設「沒有」,直接走新建(照講義請 claude 建)。"""
-    monkeypatch.setattr(ws, "scaffold_wiki", lambda claude, w, r, windows: (
-        (w / "CLAUDE.md").write_text("# 新規則\n", encoding="utf-8"), (True, "ok"))[-1])
+    """找不到現成的知識庫:第一題預設「沒有」,直接走新建(寫入固定範本)。"""
     monkeypatch.setattr("builtins.input", lambda *_: "")
-    w, r, names = ws.ask_library(str(ws.default_wiki(tmp_path)), None, Path("/x/claude"), False)
+    w, r, names = ws.ask_library(str(ws.default_wiki(tmp_path)), None, Path("/x/claude"))
     assert (w, names) == (str(tmp_path / "LLMWiki" / "WIKI"), None) and (Path(r) / "_Pending").is_dir()
 
 
@@ -355,4 +347,24 @@ def test_two_possible_originals_folders_are_left_to_claude(tmp_path, monkeypatch
     asked_claude = []
     monkeypatch.setattr(ws, "claude_find_raw", lambda claude, wiki: asked_claude.append(wiki))
     _answers(monkeypatch, "", "", str(r), "", "")             # 有知識庫、CLAUDE.md 預設、自己選原件資料夾、對、補 git
-    assert ws.ask_library("", w, Path("/x/claude"), False)[1] == str(r.resolve()) and asked_claude
+    assert ws.ask_library("", w, Path("/x/claude"))[1] == str(r.resolve()) and asked_claude
+
+
+def test_existing_wiki_whose_rules_point_at_the_phone_apps_folder_asks_for_another(tmp_path, monkeypatch, capsys):
+    """已經有知識庫、CLAUDE.md 寫的原件資料夾卻是手機 App 的:一樣擋下、請他另選,不再勸他改回 CLAUDE.md 寫的那個。"""
+    monkeypatch.setattr(ws, "sync_kind_of", lambda p: None)
+    w, r = _library(tmp_path, "原始資料在 ../Raw_Sources/\n")
+    (r / "_moved.jsonl").write_text("", encoding="utf-8")
+    good = tmp_path / "Mine"
+    good.mkdir()
+    _answers(monkeypatch, "", str(good), "", "")         # CLAUDE.md 預設、另選、對、補 git
+    got = ws.ask_existing_wiki(str(w / "CLAUDE.md"), None)
+    assert got is not None and got[1] == str(good.resolve())
+    assert "手機會議助手 App 的原件資料夾" in capsys.readouterr().out
+    assert sorted(os.listdir(r)) == ["_moved.jsonl"]
+
+    # CLAUDE.md 寫的沒問題,他自己改選成 App 的:一樣擋下
+    w2, r2 = _library(tmp_path / "b", "原始資料在 ../Raw_Sources/\n")
+    _answers(monkeypatch, "", "n", str(r), "n", "", str(good), "")   # CLAUDE.md、不對、改選 App 的、堅持、入口、擋下後另選、補 git
+    got = ws.ask_existing_wiki(str(w2 / "CLAUDE.md"), None)
+    assert got is not None and got[1] == str(good.resolve())

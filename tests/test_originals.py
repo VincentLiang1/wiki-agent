@@ -1,0 +1,553 @@
+"""原件同步(originals.py,spec §3.8):手機 App 的 iCloud 原件資料夾 → 本機原件樹。
+
+全部在 tmp_path:假的 iCloud 原件資料夾、假的原件樹,絕不碰真的 iCloud 與 Raw_Sources。
+"""
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import os
+import unicodedata
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from wiki_feeder import collect as collect_mod
+from wiki_feeder import originals
+from wiki_feeder.config import Config, ConfigError
+
+GOOD = """
+[inbox]
+icloud = "/tmp/wb"
+[wiki]
+dir = "/tmp/wiki"
+raw = "/tmp/raw"
+"""
+
+
+@pytest.fixture
+def downloads(monkeypatch) -> list[Path]:
+    """要求雲端下載(iCloud 的 brctl、Drive 的讀一個位元組)一律記下、不真的跑;哪個來源記在 download_srcs。"""
+    got: list[Path] = []
+    srcs: list[originals.Source] = []
+    monkeypatch.setattr(originals, "_request_download", lambda path, src: (got.append(path), srcs.append(src)))
+    downloads_srcs[:] = []
+    downloads_srcs.append(srcs)
+    return got
+
+
+downloads_srcs: list[list] = []
+
+
+@pytest.fixture
+def ocfg(cfg: Config, tmp_path: Path, downloads) -> Config:
+    src = tmp_path / "icloud-app" / "LLM_Wiki" / "Raw_Sources"
+    dest = tmp_path / "Raw_Sources"
+    src.mkdir(parents=True)
+    dest.mkdir(parents=True)
+    return replace(cfg, orig_src=src, orig_dest=dest, raw_roots=(dest,))
+
+
+def put(root: Path, rel: str, data: bytes = b"content") -> Path:
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(data)
+    return p
+
+
+def two_rounds(c: Config) -> originals.OrigReport:
+    """第一輪只記下大小與修改時間(還在變動的不複製),第二輪才做。"""
+    first = originals.sync(c)
+    assert not first.copied and not first.moved
+    return originals.sync(c)
+
+
+def receipts(c: Config) -> list[dict]:
+    p = c.orig_src / originals.RECEIPT
+    return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()] if p.exists() else []
+
+
+def test_copies_verified_to_same_relative_path_and_keeps_source_when_delete_off(ocfg):
+    """預設只複製(朋友的 Wiki Agent):同一個相對路徑、內容一樣,iCloud 那份留著、不寫收據。"""
+    put(ocfg.orig_src, "會議/2026-12-21_101500_週會.md", b"weekly")
+    r = two_rounds(ocfg)
+    assert r.copied == ["會議/2026-12-21_101500_週會.md"]
+    assert (ocfg.orig_dest / "會議/2026-12-21_101500_週會.md").read_bytes() == b"weekly"
+    assert (ocfg.orig_src / "會議/2026-12-21_101500_週會.md").exists()
+    assert not (ocfg.orig_src / originals.RECEIPT).exists()
+    assert not r.alerts
+
+
+def test_skips_pending_receipt_hidden_office_lock_tmp_and_system_dirs(ocfg):
+    """最上層「_」開頭(_pending/、_moved.jsonl)、任何一層「.」開頭、~$、.tmp、原件樹的系統資料夾名都不同步。"""
+    for rel in ("_pending/a.pdf", "_staging/a.pdf", "_moved.jsonl", "_x.pdf", ".DS_Store", "g/.hidden.pdf", ".dir/a.pdf",
+                "g/~$doc.docx", "g/a.tmp", "Inbox/a.pdf"):
+        put(ocfg.orig_src, rel)
+    put(ocfg.orig_src, "g/_underscore_inside_ok.pdf")
+    c = replace(ocfg, raw_skip_dirs=ocfg.raw_skip_dirs + ("Inbox",))
+    r = two_rounds(c)
+    assert r.copied == ["g/_underscore_inside_ok.pdf"]
+    assert sorted(p.relative_to(c.orig_dest).as_posix() for p in c.orig_dest.rglob("*") if p.is_file()) == [
+        "g/_underscore_inside_ok.pdf"]
+
+
+def test_waits_a_round_before_copying_and_again_when_source_changes(ocfg):
+    """來源要連續兩輪大小與修改時間不變才複製:iCloud 還在寫、App 剛重送的不可複製半份。"""
+    p = put(ocfg.orig_src, "g/a.pdf", b"v1")
+    assert originals.sync(ocfg).waiting == ["g/a.pdf"]
+    p.write_bytes(b"v1-more")
+    os.utime(p, ns=(p.stat().st_atime_ns, p.stat().st_mtime_ns + 10**9))
+    r = originals.sync(ocfg)
+    assert r.waiting == ["g/a.pdf"] and not (ocfg.orig_dest / "g/a.pdf").exists()
+    assert originals.sync(ocfg).copied == ["g/a.pdf"]
+    assert (ocfg.orig_dest / "g/a.pdf").read_bytes() == b"v1-more"
+
+
+def test_conflict_never_overwrites_and_saves_new_version_as_suffix_2(ocfg):
+    """本機已有內容不同的同名檔(手機重送改過的新版):舊的不動、新版另存 `a_2.pdf`(使用者 2026-12-21 選);
+    收據記手機那邊的路徑與新版的 sha256,照常刪 iCloud 那份、不警示。"""
+    put(ocfg.orig_dest, "g/a.pdf", b"mac version")
+    put(ocfg.orig_src, "g/a.pdf", b"phone version")
+    c = replace(ocfg, orig_delete=True)
+    r = two_rounds(c)
+    assert r.copied == ["g/a.pdf"] and r.renamed == ["g/a.pdf"] and r.moved == ["g/a.pdf"] and not r.alerts
+    assert (c.orig_dest / "g/a.pdf").read_bytes() == b"mac version"
+    assert (c.orig_dest / "g/a_2.pdf").read_bytes() == b"phone version"
+    assert not (c.orig_src / "g/a.pdf").exists()
+    rec = receipts(c)
+    assert [(x["path"], x["sha256"]) for x in rec] == [("g/a.pdf", hashlib.sha256(b"phone version").hexdigest())]
+
+
+def test_resend_after_old_version_moved_goes_to_next_free_suffix_and_reuses_same_content(ocfg):
+    """重送好幾次:舊版已在電腦,第二版進 _2、第三版進 _3;同一版又出現就認得是 _2 那份,不再多存一份。"""
+    c = replace(ocfg, orig_delete=True)
+    for v in (b"v1", b"v2", b"v3", b"v2"):
+        put(c.orig_src, "會議/2026-12-21_101500_週會.md", v)
+        two_rounds(c)
+    names = sorted(x.name for x in (c.orig_dest / "會議").iterdir())
+    assert names == ["2026-12-21_101500_週會.md", "2026-12-21_101500_週會_2.md", "2026-12-21_101500_週會_3.md"]
+    assert (c.orig_dest / "會議/2026-12-21_101500_週會_2.md").read_bytes() == b"v2"
+    assert len(receipts(c)) == 3   # 第四次(又是 v2)收據已有同一筆,不重寫
+
+
+def test_copy_only_mode_remembers_the_suffixed_name(ocfg, monkeypatch):
+    """只複製模式:另存到 _2 的那份也記得,之後每輪不重算雜湊。"""
+    put(ocfg.orig_dest, "g/a.pdf", b"old")
+    put(ocfg.orig_src, "g/a.pdf", b"new")
+    two_rounds(ocfg)
+    calls: list[Path] = []
+    real = originals.sha256_of
+    monkeypatch.setattr(originals, "sha256_of", lambda p: calls.append(p) or real(p))
+    originals.sync(ocfg)
+    assert calls == []
+
+
+def test_gives_up_with_alert_after_max_suffix(ocfg, monkeypatch):
+    """另存到上限(MAX_SUFFIX)都撞名:停下來、不刪雲端那份、寄警示(文字固定,每輪一樣才去重得掉)。"""
+    monkeypatch.setattr(originals, "MAX_SUFFIX", 3)
+    for name, data in (("a.pdf", b"1"), ("a_2.pdf", b"2"), ("a_3.pdf", b"3")):
+        put(ocfg.orig_dest, "g/" + name, data)
+    put(ocfg.orig_src, "g/a.pdf", b"phone")
+    c = replace(ocfg, orig_delete=True)
+    r = two_rounds(c)
+    assert r.conflicts == ["g/a.pdf"] and not r.copied and not r.moved
+    assert r.alerts == [originals.conflict_alert("g/a.pdf", "iCloud")] and originals.sync(c).alerts == r.alerts
+    assert (c.orig_src / "g/a.pdf").exists() and not receipts(c)
+
+
+def test_placeholder_is_requested_and_deferred_not_failed(ocfg, monkeypatch, downloads):
+    """佔位檔(內容還在雲端):請 iCloud 下載,這輪不做、不算失敗、不警示。"""
+    p = put(ocfg.orig_src, "g/a.pdf")
+    ino = p.stat().st_ino
+    monkeypatch.setattr(originals, "is_placeholder", lambda st: st.st_ino == ino)
+    r1 = originals.sync(ocfg)
+    r = originals.sync(ocfg)
+    assert r1.waiting == ["g/a.pdf"] and r.waiting == ["g/a.pdf"]
+    assert downloads == [p, p] and not r.alerts and not (ocfg.orig_dest / "g/a.pdf").exists()
+    put(ocfg.orig_src, ".b.pdf.icloud")   # 舊式佔位檔:請它下載真名
+    originals.sync(ocfg)
+    assert ocfg.orig_src / "b.pdf" in downloads
+
+
+def test_delete_writes_receipt_first_then_deletes(ocfg, monkeypatch):
+    """收據先、刪除後:刪的那一刻收據已經在,而且格式是跟 App 的約定。"""
+    data = b"original bytes"
+    put(ocfg.orig_src, "合約/2026-12-21_090000_合約.pdf", data)
+    c = replace(ocfg, orig_delete=True)
+    seen_at_unlink: list[list[dict]] = []
+    real_unlink = os.unlink
+
+    def spy(path, *a, **kw):
+        if Path(path).is_relative_to(c.orig_src):
+            seen_at_unlink.append(receipts(c))
+        return real_unlink(path, *a, **kw)
+
+    monkeypatch.setattr(originals.os, "unlink", spy)
+    r = two_rounds(c)
+    assert r.moved == ["合約/2026-12-21_090000_合約.pdf"]
+    assert not (c.orig_src / "合約/2026-12-21_090000_合約.pdf").exists()
+    assert (c.orig_dest / "合約/2026-12-21_090000_合約.pdf").read_bytes() == data
+    assert len(seen_at_unlink) == 1 and len(seen_at_unlink[0]) == 1
+    rec = receipts(c)[0]
+    assert set(rec) == {"path", "sha256", "size", "moved_at"}
+    assert rec["path"] == "合約/2026-12-21_090000_合約.pdf"
+    assert rec["sha256"] == hashlib.sha256(data).hexdigest() and len(rec["sha256"]) == 64
+    assert rec["size"] == len(data)
+    assert datetime.datetime.fromisoformat(rec["moved_at"]).utcoffset() is not None
+
+
+def test_receipt_write_failure_keeps_icloud_copy(ocfg):
+    """收據寫不進去就不刪 iCloud 那份(不然 App 看到「不見了又沒收據」)。"""
+    (ocfg.orig_src / originals.RECEIPT).mkdir()   # 寫不進去的收據
+    put(ocfg.orig_src, "g/a.pdf")
+    c = replace(ocfg, orig_delete=True)
+    r = two_rounds(c)
+    assert r.copied == ["g/a.pdf"] and not r.moved
+    assert (c.orig_src / "g/a.pdf").exists()
+
+
+def test_receipt_placeholder_defers_delete(ocfg, monkeypatch, downloads):
+    """收據檔被 iCloud 釋放成佔位檔:先請它下載,這輪不刪。"""
+    rp = put(ocfg.orig_src, originals.RECEIPT, b"")
+    ino = rp.stat().st_ino
+    monkeypatch.setattr(originals, "is_placeholder", lambda st: st.st_ino == ino)
+    put(ocfg.orig_src, "g/a.pdf")
+    r = two_rounds(replace(ocfg, orig_delete=True))
+    assert not r.moved and (ocfg.orig_src / "g/a.pdf").exists() and rp in downloads
+
+
+def test_same_content_already_on_mac_still_gets_receipt_and_delete(ocfg):
+    """本機已有同內容(之前只複製、後來才打開刪除,或寫完收據前當掉):照樣留收據、刪 iCloud 那份。"""
+    put(ocfg.orig_dest, "g/a.pdf", b"same")
+    put(ocfg.orig_src, "g/a.pdf", b"same")
+    r = two_rounds(replace(ocfg, orig_delete=True))
+    assert r.same == ["g/a.pdf"] and r.moved == ["g/a.pdf"] and not r.copied
+    assert len(receipts(ocfg)) == 1
+
+
+def test_existing_receipt_line_is_not_duplicated_and_missing_newline_is_fixed(ocfg):
+    """收據已經有這一筆(寫完收據、刪檔前當掉):不重寫;上一行沒換行結尾先補,兩行不黏在一起。"""
+    data = b"x"
+    sha = hashlib.sha256(data).hexdigest()
+    other = originals.receipt_line("h/old.pdf", "0" * 64, 1)
+    (ocfg.orig_src / originals.RECEIPT).write_text(other, encoding="utf-8")   # 沒換行結尾
+    put(ocfg.orig_src, "g/a.pdf", data)
+    c = replace(ocfg, orig_delete=True)
+    two_rounds(c)
+    assert [r["path"] for r in receipts(c)] == ["h/old.pdf", "g/a.pdf"]
+    put(c.orig_src, "g/a.pdf", data)    # 同一份又出現(假裝上次刪之前當掉)
+    two_rounds(c)
+    assert [(r["path"], r["sha256"]) for r in receipts(c)] == [("h/old.pdf", "0" * 64), ("g/a.pdf", sha)]
+    assert not (c.orig_src / "g/a.pdf").exists()
+
+
+def test_source_replaced_after_copy_is_not_deleted(ocfg, monkeypatch):
+    """複製之後、刪除之前 App 重送了同名檔:來源重算對不上,不刪。"""
+    p = put(ocfg.orig_src, "g/a.pdf", b"old")
+    c = replace(ocfg, orig_delete=True)
+    originals.sync(c)
+    real = originals.copy_verified
+
+    def copy_then_resend(*a, **kw):
+        out = real(*a, **kw)
+        p.write_bytes(b"new!")
+        return out
+
+    monkeypatch.setattr(originals, "copy_verified", copy_then_resend)
+    r = originals.sync(c)
+    assert r.copied == ["g/a.pdf"] and not r.moved and p.read_bytes() == b"new!"
+    assert not receipts(c)
+
+
+def test_copy_mismatch_leaves_nothing_on_mac_and_keeps_source(ocfg, monkeypatch):
+    """複製後 SHA-256 對不上(複製途中被換掉、磁碟出錯):本機不留檔、不寫收據、iCloud 那份留著,下一輪再試。"""
+    put(ocfg.orig_src, "g/a.pdf", b"data")
+    c = replace(ocfg, orig_delete=True)
+    originals.sync(c)
+    real = originals.copy_verified
+    monkeypatch.setattr(originals, "copy_verified", lambda src, d, name, sha: real(src, d, name, "0" * 64))
+    r = originals.sync(c)
+    assert r.waiting == ["g/a.pdf"] and not r.copied and not r.moved
+    assert not (c.orig_dest / "g/a.pdf").exists() and not list((c.orig_dest / "g").iterdir())
+    assert (c.orig_src / "g/a.pdf").exists() and not receipts(c)
+    monkeypatch.setattr(originals, "copy_verified", real)
+    assert originals.sync(c).moved == ["g/a.pdf"]
+
+
+def test_unlistable_folder_is_logged_and_retried_not_silently_skipped(ocfg, monkeypatch, caplog):
+    """列不出來的群組資料夾(手機建的、還是佔位):寫 log、算下一輪再試,其他群組照做;原件資料夾本身讀不了才警示。"""
+    put(ocfg.orig_src, "ok/a.pdf")
+    put(ocfg.orig_src, "bad/b.pdf")
+    real_walk = os.walk
+
+    def walk(top, onerror=None, **kw):
+        for dirpath, dirnames, filenames in real_walk(top, onerror=onerror, **kw):
+            if Path(dirpath).name == "bad":
+                if onerror is not None:
+                    onerror(OSError(11, "Resource deadlock avoided", dirpath))
+                continue
+            yield dirpath, dirnames, filenames
+
+    monkeypatch.setattr(originals.os, "walk", walk)
+    caplog.set_level("WARNING")
+    r = two_rounds(ocfg)
+    assert r.copied == ["ok/a.pdf"] and str(ocfg.orig_src / "bad") in r.waiting and not r.alerts
+    assert "bad" in caplog.text
+
+    def walk_top_fails(top, onerror=None, **kw):
+        onerror(OSError(1, "Operation not permitted", str(top)))
+        return iter(())
+
+    monkeypatch.setattr(originals.os, "walk", walk_top_fails)
+    assert len(originals.sync(ocfg).alerts) == 1
+
+
+def test_source_swapped_after_rehash_is_not_deleted(ocfg, monkeypatch):
+    """來源重算之後、刪除之前 App 剛好重送(換成新的一份):不刪。"""
+    p = put(ocfg.orig_src, "g/a.pdf", b"old")
+    c = replace(ocfg, orig_delete=True)
+    originals.sync(c)
+    real_add = originals.Receipts.add
+
+    def add_then_resend(self, *a, **kw):
+        real_add(self, *a, **kw)
+        tmp = p.with_name(".new")
+        tmp.write_bytes(b"new version")
+        os.replace(tmp, p)
+
+    monkeypatch.setattr(originals.Receipts, "add", add_then_resend)
+    r = originals.sync(c)
+    assert not r.moved and p.read_bytes() == b"new version"
+
+
+def test_nfd_names_become_nfc_on_mac_and_in_receipt(ocfg):
+    """iCloud 給的檔名可能是 NFD:本機與收據一律 NFC(Windows、App 比對都用 NFC)。"""
+    name = "群組/" + unicodedata.normalize("NFD", "Café.pdf")
+    put(ocfg.orig_src, name)
+    r = two_rounds(replace(ocfg, orig_delete=True))
+    assert r.moved == ["群組/Café.pdf"]
+    assert "Café.pdf" in os.listdir(ocfg.orig_dest / "群組") or (ocfg.orig_dest / "群組/Café.pdf").exists()
+    assert receipts(ocfg)[0]["path"] == unicodedata.normalize("NFC", "群組/Café.pdf")
+
+
+def test_copy_only_mode_does_not_rehash_every_round(ocfg, monkeypatch):
+    """只複製模式下檔案永遠留在 iCloud:核對過、兩邊都沒變就不再算雜湊(每 60 秒一輪)。"""
+    put(ocfg.orig_src, "g/a.pdf")
+    two_rounds(ocfg)
+    calls: list[Path] = []
+    real = originals.sha256_of
+    monkeypatch.setattr(originals, "sha256_of", lambda p: calls.append(p) or real(p))
+    originals.sync(ocfg)
+    originals.sync(ocfg)
+    assert calls == []
+    (ocfg.orig_dest / "g/a.pdf").unlink()   # 本機那份被刪了:再複製一次
+    assert originals.sync(ocfg).copied == ["g/a.pdf"]
+
+
+@pytest.mark.parametrize("where", ["src_in_inbox", "dest_in_sync_dir", "dest_in_pending", "nested", "src_in_raw"])
+def test_overlap_refuses_to_run(ocfg, tmp_path, where):
+    """跟送出資料夾(收件匣)、scribe2md 同步資料夾重疊,或兩個彼此重疊 → 不啟用、警示,一份都不動。"""
+    sync = tmp_path / "_ScribeSync"
+    c = replace(ocfg, glossary_dir=sync, orig_delete=True)
+    if where == "src_in_inbox":
+        c = replace(c, orig_src=c.icloud_inbox / "Raw_Sources")
+    elif where == "dest_in_sync_dir":
+        c = replace(c, orig_dest=sync / "raw")
+    elif where == "dest_in_pending":
+        c = replace(c, orig_dest=c.pending_dir / "x")
+    elif where == "nested":
+        c = replace(c, orig_dest=c.orig_src / "mac")
+    else:
+        c = replace(c, orig_src=c.orig_dest / "phone")
+    c.orig_src.mkdir(parents=True, exist_ok=True)
+    c.orig_dest.mkdir(parents=True, exist_ok=True)
+    put(c.orig_src, "g/a.pdf")
+    r1, r2 = originals.sync(c), originals.sync(c)
+    assert originals.refusal(c) and r2.alerts == [originals.refusal(c)] and r1.alerts == r2.alerts
+    assert not (c.orig_dest / "g/a.pdf").exists() and (c.orig_src / "g/a.pdf").exists()
+
+
+def test_dest_containing_pending_is_fine(ocfg):
+    """本機原件樹包著待處理是正常的(使用者本人:Raw_Sources/_待處理)。"""
+    assert ocfg.pending_dir.parent == ocfg.orig_dest
+    assert originals.refusal(ocfg) is None
+
+
+def test_missing_source_is_quiet_missing_dest_alerts(ocfg):
+    """App 還沒送過原件:資料夾不存在,安靜略過。本機原件樹不存在才警示(不自己建根目錄)。"""
+    assert originals.sync(replace(ocfg, orig_src=ocfg.orig_src / "nope")).alerts == []
+    r = originals.sync(replace(ocfg, orig_dest=ocfg.orig_dest / "nope"))
+    assert len(r.alerts) == 1 and not (ocfg.orig_dest / "nope").exists()
+
+
+def test_collect_runs_sync_and_survives_its_errors(ocfg, monkeypatch):
+    """收件那一輪結束時跑原件同步;它出錯只記警示,收件照樣完成。"""
+    put(ocfg.orig_src, "g/a.pdf")
+    collect_mod.collect(ocfg)
+    collect_mod.collect(ocfg)
+    assert (ocfg.orig_dest / "g/a.pdf").exists()
+
+    def boom(*a, **kw):
+        raise RuntimeError("壞了")
+
+    monkeypatch.setattr(originals, "sync", boom)
+    put(ocfg.icloud_inbox, "note.txt", b"hi")
+    r = collect_mod.collect(ocfg)
+    assert r.moved and any("原件同步出錯" in a for a in r.alerts)
+
+
+def test_not_configured_does_nothing(cfg, monkeypatch):
+    called: list[int] = []
+    monkeypatch.setattr(originals, "sync", lambda *a, **kw: called.append(1))
+    collect_mod.collect(cfg)
+    assert called == [] and originals.sync is not None
+
+
+def _write(tmp_path: Path, text: str) -> Path:
+    p = tmp_path / "config.toml"
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def test_config_file_originals_section(tmp_path):
+    """朋友的設定檔:[originals] icloud、raw 一起填才跑,delete 預設 false。"""
+    c = Config.from_file(_write(tmp_path, GOOD), tmp_path / "state")
+    assert c.orig_src is None and c.orig_dest is None and c.orig_delete is False
+    c = Config.from_file(_write(tmp_path, GOOD + '[originals]\nicloud = "/tmp/o"\nraw = "/tmp/raw"\n'), tmp_path / "s")
+    assert c.orig_src == Path("/tmp/o") and c.orig_dest == Path("/tmp/raw") and c.orig_delete is False
+    c = Config.from_file(_write(tmp_path, GOOD + '[originals]\nicloud = "/o"\nraw = "/r"\ndelete = true\n'), tmp_path / "s")
+    assert c.orig_delete is True
+    for bad in ('icloud = "/o"\n', 'icloud = "/o"\nraw = "/r"\ndelete = "yes"\n', 'icloud = 3\nraw = "/r"\n',
+                'icloud = "/o"\nraw = "/r"\nextra = 1\n'):
+        with pytest.raises(ConfigError):
+            Config.from_file(_write(tmp_path, GOOD + "[originals]\n" + bad), tmp_path / "s")
+
+
+def test_owner_config_sets_delete_and_does_not_overlap():
+    """使用者本人那台(owner_mac):打開刪除,兩個資料夾不跟收件匣、同步資料夾、待處理重疊。"""
+    owner_mac = pytest.importorskip("wiki_feeder.owner_mac")
+    c = owner_mac.config()
+    assert c.orig_src is not None and c.orig_dest is not None and c.orig_delete is True
+    assert c.orig_src.parts[-2:] == ("LLM_Wiki", "Raw_Sources")
+    assert originals.refusal(c) is None
+
+
+# --- 第二個來源:Android 的 Google 雲端硬碟(使用者 2026-12-21) ---
+
+@pytest.fixture
+def gcfg(ocfg: Config, tmp_path: Path) -> Config:
+    gsrc = tmp_path / "GoogleDrive-x" / "My Drive" / "LLM_Wiki" / "Raw_Sources"
+    gsrc.mkdir(parents=True)
+    return replace(ocfg, orig_gdrive_src=gsrc, gdrive_inbox=tmp_path / "GoogleDrive-x" / "My Drive" / "_WikiBox")
+
+
+def test_gdrive_source_copies_and_writes_receipt_in_its_own_root(gcfg):
+    """Drive 那份照同一套規則:複製到同一個本機原件樹,收據寫在 **Drive 的**最上層(Android 讀它),不寫進 iCloud 那份。"""
+    put(gcfg.orig_gdrive_src, "會議/2026-12-21_150000_業務週會.md", b"android")
+    put(gcfg.orig_src, "合約/2026-12-21_090000_合約.pdf", b"iphone")
+    c = replace(gcfg, orig_delete=True)
+    r = two_rounds(c)
+    assert sorted(r.moved) == ["合約/2026-12-21_090000_合約.pdf", "會議/2026-12-21_150000_業務週會.md"]
+    assert (c.orig_dest / "會議/2026-12-21_150000_業務週會.md").read_bytes() == b"android"
+    g = [json.loads(x) for x in (c.orig_gdrive_src / originals.RECEIPT).read_text(encoding="utf-8").splitlines()]
+    assert [x["path"] for x in g] == ["會議/2026-12-21_150000_業務週會.md"]
+    assert [x["path"] for x in receipts(c)] == ["合約/2026-12-21_090000_合約.pdf"]
+    assert not (c.orig_gdrive_src / "會議/2026-12-21_150000_業務週會.md").exists()
+
+
+def test_gdrive_only_without_icloud_works(gcfg):
+    """只有 Android(沒設 iCloud 那份)也跑;預設只複製、不刪、不寫收據。"""
+    c = replace(gcfg, orig_src=None)
+    put(c.orig_gdrive_src, "g/a.pdf")
+    r = two_rounds(c)
+    assert r.copied == ["g/a.pdf"] and (c.orig_gdrive_src / "g/a.pdf").exists()
+    assert not (c.orig_gdrive_src / originals.RECEIPT).exists()
+
+
+def test_gdrive_streaming_placeholder_waits_and_reads_to_download(gcfg, monkeypatch, downloads):
+    """Drive 桌面版的串流模式:檔案還沒下載完(佔位)不算收到;用「讀一個位元組」的方式請它下載(Drive 沒有 brctl)。"""
+    p = put(gcfg.orig_gdrive_src, "g/a.pdf")
+    ino = p.stat().st_ino
+    monkeypatch.setattr(originals, "is_placeholder", lambda st: st.st_ino == ino)
+    r1 = originals.sync(gcfg)
+    r = originals.sync(gcfg)
+    assert r1.waiting == r.waiting == ["g/a.pdf"] and not (gcfg.orig_dest / "g/a.pdf").exists()
+    assert downloads == [p, p] and all(s.read_download for s in downloads_srcs[0])
+
+
+def test_gdrive_skips_google_doc_shortcuts(gcfg):
+    """Drive 的原生文件捷徑檔(.gdoc 等,沒有內容)不收。"""
+    put(gcfg.orig_gdrive_src, "g/筆記.gdoc", b'{"url": "x"}')
+    put(gcfg.orig_gdrive_src, "g/a.pdf")
+    assert two_rounds(gcfg).copied == ["g/a.pdf"]
+
+
+def test_two_sources_have_separate_state_and_collision_saved_as_suffix_2(gcfg):
+    """兩個來源同一個相對路徑、內容不同:先到的放原名,後到的另存 _2;狀態照來源分開;撞到上限的警示寫明來源。"""
+    put(gcfg.orig_src, "g/a.pdf", b"iphone")
+    put(gcfg.orig_gdrive_src, "g/a.pdf", b"android")
+    r = two_rounds(gcfg)
+    assert r.copied == ["g/a.pdf", "g/a.pdf"] and r.renamed == ["g/a.pdf"] and not r.alerts
+    assert (gcfg.orig_dest / "g/a.pdf").read_bytes() == b"iphone"
+    assert (gcfg.orig_dest / "g/a_2.pdf").read_bytes() == b"android"
+    assert "Google 雲端硬碟" in originals.conflict_alert("g/a.pdf", "Google 雲端硬碟")
+    st = json.loads((gcfg.state_dir / originals.STATE_FILE).read_text(encoding="utf-8"))
+    assert set(st["sources"]) == {str(gcfg.orig_src), str(gcfg.orig_gdrive_src)}
+
+
+@pytest.mark.parametrize("where", ["gdrive_in_inbox", "gdrive_in_icloud_src", "gdrive_is_dest"])
+def test_gdrive_overlap_refuses_everything(gcfg, where):
+    """Drive 那份跟收件匣、另一個來源或本機原件樹重疊 → 整個不跑(兩個來源都不動)。"""
+    c = replace(gcfg, orig_delete=True)
+    if where == "gdrive_in_inbox":
+        c = replace(c, orig_gdrive_src=c.gdrive_inbox / "Raw_Sources")
+    elif where == "gdrive_in_icloud_src":
+        c = replace(c, orig_gdrive_src=c.orig_src / "android")
+    else:
+        c = replace(c, orig_gdrive_src=c.orig_dest / "android")
+    c.orig_gdrive_src.mkdir(parents=True, exist_ok=True)
+    put(c.orig_src, "g/a.pdf")
+    two = (originals.sync(c), originals.sync(c))
+    assert originals.refusal(c) and two[1].alerts == [originals.refusal(c)]
+    assert not (c.orig_dest / "g/a.pdf").exists()
+
+
+def test_config_file_gdrive_key(tmp_path):
+    c = Config.from_file(_write(tmp_path, GOOD + '[originals]\ngdrive = "/g"\nraw = "/r"\n'), tmp_path / "s")
+    assert c.orig_gdrive_src == Path("/g") and c.orig_src is None and c.orig_dest == Path("/r")
+    with pytest.raises(ConfigError):
+        Config.from_file(_write(tmp_path, GOOD + '[originals]\ngdrive = "/g"\n'), tmp_path / "s")
+
+
+def test_owner_config_has_gdrive_source_next_to_gdrive_inbox():
+    owner_mac = pytest.importorskip("wiki_feeder.owner_mac")
+    c = owner_mac.config()
+    assert c.orig_gdrive_src is not None and c.gdrive_inbox is not None
+    assert c.orig_gdrive_src.parts[-2:] == ("LLM_Wiki", "Raw_Sources")
+    assert c.orig_gdrive_src.parent.parent == c.gdrive_inbox.parent
+    assert originals.refusal(c) is None
+
+
+def test_bad_bytes_in_the_receipt_only_spoil_that_line(ocfg):
+    """收據檔裡有一段不是 UTF-8(雲端衝突、寫到一半):只壞那一行,照樣補收據、刪雲端那份(2026-12-24 程式審查:
+    以前整輪丟例外、狀態沒存,兩個來源從此每份都卡在「等一輪」)。"""
+    put(ocfg.orig_src, originals.RECEIPT, b'{"path":"x"\xff\xfe}\n')
+    put(ocfg.orig_src, "g/a.pdf")
+    r = two_rounds(replace(ocfg, orig_delete=True))
+    assert r.moved == ["g/a.pdf"] and not r.alerts
+    assert not (ocfg.orig_src / "g/a.pdf").exists() and (ocfg.orig_dest / "g/a.pdf").is_file()
+
+
+def test_only_originals_still_refuses_an_inbox_overlap(ocfg, monkeypatch):
+    """`collect --only originals` 拿掉的收件匣照樣擋:原件資料夾設在收件匣裡就不跑(2026-12-24 程式審查)。"""
+    from wiki_feeder.cli import _only
+    inbox = ocfg.orig_src.parent / "_WikiBox"
+    inbox.mkdir()
+    c = replace(ocfg, icloud_inbox=inbox, orig_dest=inbox / "raw")
+    (inbox / "raw").mkdir()
+    put(c.orig_src, "g/a.pdf")
+    r = two_rounds(_only(c, {"originals"}))
+    assert r.alerts and "重疊" in r.alerts[0] and not r.copied
+    assert not (inbox / "raw" / "g").exists()

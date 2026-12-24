@@ -138,3 +138,30 @@ def test_diag_table_last_column_is_the_name_source(tmp_path, samples, lang):
                       + f"{v['diagnostic_heading']}\n\n" + "\n".join(table) + "\n", encoding="utf-8")
         info = doc2md.parse_md(md, transcript=True)
         assert (info.unnamed_speakers, info.machine_named, info.body_chars) == (*want[kind], 0), kind
+
+
+# --- 原件同步的收據 _moved.jsonl(spec §2.8、§3.8;iPhone 的 originals_moved 段) ---
+
+def test_receipt_lines_we_write_match_the_phone_sample(samples):
+    """wiki-feeder 寫出來的收據,跟 iPhone 樣本的好行逐字一樣(鍵、順序、不留空白、時間格式)。"""
+    import datetime
+
+    from wiki_feeder import originals
+    good = [x for x in samples["originals_moved"]["input"].splitlines() if x.startswith("{") and '"sha256"' in x]
+    assert good, "樣本裡沒有好的收據行"
+    for line in good:
+        rec = json.loads(line)
+        when = datetime.datetime.fromisoformat(rec["moved_at"])
+        assert originals.receipt_line(rec["path"], rec["sha256"], rec["size"], when) == line
+
+
+def test_receipts_recognize_exactly_what_the_phone_accepts(samples, tmp_path):
+    """同一份收據檔,wiki-feeder 認得的(已有這一筆就不重寫)跟手機認得的(標「已移到電腦」)一樣;壞掉的行兩邊都跳過。"""
+    from wiki_feeder import originals
+    sec = samples["originals_moved"]
+    p = tmp_path / originals.RECEIPT
+    p.write_text(sec["input"], encoding="utf-8")
+    r = originals.Receipts(p)
+    for a in sec["accepted"]:
+        assert r.has(a["path"], a["sha256"]) and r.has(a["path"], a["sha256"].upper())
+    assert r._load() == {(a["path"], a["sha256"]) for a in sec["accepted"]}

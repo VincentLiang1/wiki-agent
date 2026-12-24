@@ -38,7 +38,7 @@ def _install(tmp_path: Path, monkeypatch, lang: str) -> tuple[Config, Path]:
     """安裝問答的知識庫那一題全按 Enter(不叫 claude 建庫),寫出設定檔再讀回來。"""
     i18n.set_lang(lang)
     monkeypatch.setattr("builtins.input", lambda *_: "")
-    w, r = ws.ask_wiki(str(tmp_path / "LLMWIKI" / "WIKI"), None, False)
+    w, r = ws.ask_wiki(str(tmp_path / "LLMWIKI" / "WIKI"))
     a = {"lang": lang, "icloud": str(tmp_path / "iCloud" / "_WikiBox"), "wiki": w, "raw": r, "doc2md": "/x/doc2md"}
     return ws.write_config(ws.render_config(a), tmp_path / "state"), Path(r)
 

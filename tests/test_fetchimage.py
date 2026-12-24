@@ -81,7 +81,8 @@ def test_writes_into_the_personal_wiki_stage_with_a_full_path(repos):
 
 
 @pytest.mark.parametrize("ip", ["127.0.0.1", "192.168.0.1", "10.0.0.5", "100.100.1.1", "169.254.169.254",
-                                "::1", "::ffff:10.0.0.1", "fd7a:115c:a1e0::1", "224.0.0.1"])
+                                "::1", "::ffff:10.0.0.1", "fd7a:115c:a1e0::1", "224.0.0.1",
+                                "64:ff9b::c0a8:101", "::127.0.0.1", "fec0::1", "2002:c0a8:101::1"])
 def test_private_addresses_are_refused(repos, ip):
     """區網、本機、Tailscale(100.64/10、fd7a:115c:a1e0::/48)、雲端中繼資料位址:原件夾帶的網址不能拿來探家裡的網路。"""
     fwiki, stage, wiki = repos

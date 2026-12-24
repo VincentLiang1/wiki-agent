@@ -135,24 +135,22 @@ def _synced(*roots: Path):
 
 def _new_wiki(tmp_path, monkeypatch, synced: Path, *answers: str) -> tuple[str, str, dict]:
     monkeypatch.setattr(ws, "sync_kind_of", _synced(synced))
-    monkeypatch.setattr(ws, "scaffold_wiki", lambda claude, w, r, windows: (
-        (w / "CLAUDE.md").write_text("# 規則\n", encoding="utf-8"), (True, "ok"))[-1])
     out: dict = {}
-    w, r = ws.ask_wiki(str(synced / "WIKI"), Path("/x/claude"), False, out)
+    w, r = ws.ask_wiki(str(synced / "WIKI"), out)
     return w, r, out
 
 
 def test_choosing_another_place_keeps_git_in_the_wiki(tmp_path, monkeypatch, capsys):
     """直接按 Enter = 換位置:再問一次知識庫,換到不同步的地方就照常,不關 git。"""
     cloud, home = tmp_path / "cloud", tmp_path / "LLMWiki"
-    # 知識庫(預設在同步資料夾)、換位置、新位置、建立、原件資料夾、建立、請 claude 建、補 git 那一節
-    asked = _answers(monkeypatch, "", "", str(home / "WIKI"), "", "", "", "", "")
+    # 知識庫(預設在同步資料夾)、換位置、新位置、建立、原件資料夾、建立(範本與 git 那一節直接寫入,不問)
+    asked = _answers(monkeypatch, "", "", str(home / "WIKI"), "", "", "")
     w, r, out = _new_wiki(tmp_path, monkeypatch, cloud)
     assert w == str(home / "WIKI") and out == {}
     said = capsys.readouterr().out
     assert "iCloud 雲碟" in said and "衝突副本" in said and "LLMWiki" in said    # 說了哪一種、為什麼、建議去哪
     assert not (cloud / "WIKI").exists()                                       # 換位置之前沒先建資料夾
-    assert len(asked) == 8
+    assert len(asked) == 6
 
 
 def test_keeping_a_synced_wiki_needs_the_word_yes(tmp_path, monkeypatch, capsys):
@@ -174,11 +172,9 @@ def test_raw_sources_in_a_sync_folder_is_checked_too_but_does_not_move_git(tmp_p
     """只有原件資料夾在同步資料夾裡:一樣提醒;照樣用不必打 yes,也不動 git(.git 在知識庫裡)。"""
     cloud = tmp_path / "cloud"
     monkeypatch.setattr(ws, "sync_kind_of", _synced(cloud))
-    monkeypatch.setattr(ws, "scaffold_wiki", lambda claude, w, r, windows: (
-        (w / "CLAUDE.md").write_text("# 規則\n", encoding="utf-8"), (True, "ok"))[-1])
     out: dict = {}
     _answers(monkeypatch, "", "", str(cloud / "Raw_Sources"), "2", "", "", "")
-    w, r = ws.ask_wiki(str(tmp_path / "LLMWiki" / "WIKI"), Path("/x/claude"), False, out)
+    w, r = ws.ask_wiki(str(tmp_path / "LLMWiki" / "WIKI"), out)
     assert r == str(cloud / "Raw_Sources") and out == {}
     assert "衝突副本" in capsys.readouterr().out
 
@@ -193,12 +189,12 @@ def test_existing_wiki_in_a_sync_folder_is_not_moved_by_the_installer(tmp_path, 
     monkeypatch.setattr(ws, "sync_kind_of", _synced(cloud))
     _answers(monkeypatch, "", "", "")                 # 有知識庫、CLAUDE.md 用預設、換位置
     with pytest.raises(SystemExit):
-        ws.ask_library("", w, None, False, {})
+        ws.ask_library("", w, None, {})
     assert "重跑" in capsys.readouterr().out and (w / "CLAUDE.md").exists()
 
     out: dict = {}
     asked = _answers(monkeypatch, "", "", "2", "yes", "", "2", "")   # 知識庫照用、對、原件資料夾照用、補 git 那一節
-    got = ws.ask_library("", w, None, False, out)
+    got = ws.ask_library("", w, None, out)
     assert len(asked) == 7                                    # 原件資料夾也問了
     assert got[0] == str(w.resolve()) and out["git_outside_reason"]
 

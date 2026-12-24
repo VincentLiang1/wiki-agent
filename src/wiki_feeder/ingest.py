@@ -1864,11 +1864,11 @@ def _backfill_problems(wiki: Path, stage: Path, snap: dict[str, bytes],
 
 def _raster_problems(wiki: Path, rel: str, data: bytes) -> list[str]:
     """副本裡的 .jpg:只准新增(個人庫沒有同名檔)、要真的是 JPEG、大小在 fetch-image 的上限內。"""
-    from .fetchimage import IMAGE_FETCH_MAX_BYTES
+    from .fetchimage import IMAGE_FETCH_MAX_BYTES, IMAGE_FETCH_MAX_MB
     if (wiki / rel).exists() or (wiki / rel).is_symlink():
         return [f"{rel}(個人庫已經有這個檔,圖只准新增、不覆蓋)"]
     if len(data) > IMAGE_FETCH_MAX_BYTES:
-        return [f"{rel}(超過 {IMAGE_FETCH_MAX_BYTES // 1024 // 1024} MB)"]
+        return [f"{rel}(超過 {IMAGE_FETCH_MAX_MB} MB)"]
     from PIL import Image, UnidentifiedImageError
     try:
         with Image.open(io.BytesIO(data), formats=["JPEG"]) as im:

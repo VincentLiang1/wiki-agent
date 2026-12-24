@@ -190,6 +190,13 @@ def oem_decode(b: bytes) -> str:
 
 # -- 雲端佔位檔 ---------------------------------------------------------------------
 
+def icloud_stub_target(name: str) -> str | None:
+    """舊式 iCloud 佔位檔 `.名稱.icloud` → 真名 `名稱`;不是就回 None。"""
+    if name.startswith(".") and name.endswith(".icloud") and len(name) > len("..icloud"):
+        return name[1:-len(".icloud")]
+    return None
+
+
 def is_placeholder(st: os.stat_result, windows: bool = WINDOWS) -> bool:
     """內容還在雲端、本機只有佔位檔。⚠️ 佔位檔照樣讀得到大小,不先擋的話會被當成一般檔去算雜湊、複製
     (讀它會觸發下載、卡在讀取上)。"""

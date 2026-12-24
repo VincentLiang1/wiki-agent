@@ -253,7 +253,7 @@ def ask_library(home: Path, claude: Path, out: dict | None = None) -> tuple[str,
     """與 Windows 版同一套問法(先問有沒有知識庫:有就照它的 CLAUDE.md,沒有就新建),但選擇視窗用 Mac 的。
     雲端同步資料夾的提醒也在裡面(§5.15),照樣用的話 out 記下原因。"""
     ws.pick = pick
-    return ws.ask_library(str(ws.default_wiki(home)), ws.find_wiki(home), claude, windows=False, out=out)
+    return ws.ask_library(str(ws.default_wiki(home)), ws.find_wiki(home), claude, out=out)
 
 
 def ask_mail(default: str) -> tuple[str, str]:

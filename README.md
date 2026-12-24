@@ -6,7 +6,7 @@
 
 **Record on your phone — a new page appears in your knowledge base.**
 
-wiki-agent is a small background program on your computer that maintains a personal knowledge base for you, following Andrej Karpathy's "LLM Wiki" pattern (new to LLM Wiki? See [What is an LLM Wiki?](What-is-LLM-Wiki.md)):
+wiki-agent is a small background program on your computer that maintains a personal knowledge base for you, following the "LLM Wiki" pattern (new to LLM Wiki? See [What is an LLM Wiki?](What-is-LLM-Wiki.md)):
 
 1. On your phone, drop a voice memo, whiteboard photo, scanned document or Office file into the `_WikiBox` folder in a cloud drive (iPhone: iCloud Drive; Android: Google Drive)
 2. Every minute, wiki-agent on your computer checks that folder: it moves the file into your originals folder `Raw_Sources`, and turns recordings and documents into text first (using Scribe2MD, which the installer can download for you; optional: without it Claude reads documents and photos directly, and recordings and video wait until it is installed)

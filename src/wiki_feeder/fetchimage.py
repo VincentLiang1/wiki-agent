@@ -24,13 +24,21 @@ from pathlib import Path
 from urllib.parse import quote, urljoin, urlsplit
 
 from .filetools import _IMAGE_DEST, WEB_IMAGE_FORMATS, to_jpeg
-from .i18n import L
+from .i18n import L, N_
 from .pagetools import PageToolError, page_path
 
 IMAGE_FETCH_MAX_BYTES = 10 * 1024 * 1024
+IMAGE_FETCH_MAX_MB = IMAGE_FETCH_MAX_BYTES // 1024 // 1024
+TOO_BIG = N_("圖太大(超過 {mb} MB),不抓")
 IMAGE_FETCH_TIMEOUT = 30          # 秒:整次下載(含轉址)的時限
 IMAGE_FETCH_MAX_REDIRECTS = 5
 USER_AGENT = "wiki-feeder"
+
+
+# IPv6 只收全球單播 2000::/3:is_global 放過 NAT64 的 64:ff9b::/96(包著 192.168.x.x)、舊的 ::a.b.c.d 與 fec0::/10
+# (2026-12-24 資安審查,Python 3.12);6to4 的 2002::/16 也包著 IPv4,一併不收
+V6_UNICAST = ipaddress.ip_network("2000::/3")
+V6_6TO4 = ipaddress.ip_network("2002::/16")
 
 
 def _public_ip(host: str, port: int, resolve=socket.getaddrinfo) -> str:
@@ -44,7 +52,8 @@ def _public_ip(host: str, port: int, resolve=socket.getaddrinfo) -> str:
         ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
             ip = ip.ipv4_mapped
-        if not ip.is_global or ip.is_multicast:
+        if (not ip.is_global or ip.is_multicast
+                or (isinstance(ip, ipaddress.IPv6Address) and (ip not in V6_UNICAST or ip in V6_6TO4))):
             raise PageToolError(L("{host} 解析到 {ip},不是公開網路上的位址,不抓", host=host, ip=ip))
         addrs.append(str(ip))
     if not addrs:
@@ -76,13 +85,13 @@ def _https_get(host: str, ip: str, port: int, target: str, deadline: float) -> t
             raise PageToolError(L("網站回 HTTP {status}", status=resp.status))
         length = resp.getheader("Content-Length")
         if length and length.isdigit() and int(length) > IMAGE_FETCH_MAX_BYTES:
-            raise PageToolError(L("圖太大(超過 {mb} MB),不抓", mb=IMAGE_FETCH_MAX_BYTES // 1024 // 1024))
+            raise _too_big()
         body = bytearray()
         # read1:有多少給多少。read(n) 會等到湊滿 n 個位元組,一點一點送的伺服器就拖過時限
         while chunk := resp.read1(65536):
             body += chunk
             if len(body) > IMAGE_FETCH_MAX_BYTES:
-                raise PageToolError(L("圖太大(超過 {mb} MB),不抓", mb=IMAGE_FETCH_MAX_BYTES // 1024 // 1024))
+                raise _too_big()
             if time.monotonic() > deadline:
                 raise PageToolError(L("下載超過 {s} 秒,放棄", s=IMAGE_FETCH_TIMEOUT))
         return resp.status, None, bytes(body)
@@ -107,6 +116,10 @@ def _split(url: str) -> tuple[str, int, str]:
     safe = "/%:@!$&'()*+,;=-._~"
     target = quote(parts.path or "/", safe=safe) + ("?" + quote(parts.query, safe=safe + "?") if parts.query else "")
     return host, port, target
+
+
+def _too_big() -> PageToolError:
+    return PageToolError(L(TOO_BIG, mb=IMAGE_FETCH_MAX_MB))
 
 
 def download(url: str, get=_https_get, resolve=socket.getaddrinfo) -> bytes:

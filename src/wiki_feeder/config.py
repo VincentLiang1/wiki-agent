@@ -36,6 +36,13 @@ def custom_dir_ok(name: str) -> bool:
             and not name.endswith(".") and not _BAD_DIR.search(name))
 
 
+def paths_overlap(a: Path, b: Path) -> bool:
+    """a、b 相同、a 在 b 裡、或 a 包著 b(先 resolve,含符號連結)。收件匣、原件樹、知識庫、同步資料夾不可重疊的檢查
+    (名詞對照表、原件同步、安裝問答)共用這一份。"""
+    a, b = a.resolve(), b.resolve()
+    return a == b or b in a.parents or a in b.parents
+
+
 def folder_names(raw: Path) -> dict[str, str]:
     """安裝時決定原件樹的系統資料夾名 {PENDING: 實際名, …}:原件樹裡已經有任何一個中文舊名(舊版裝的、或照講義
     自己建的庫)就三個都用舊名——只看各自有沒有的話,舊庫第一次捨棄時會多出一個英文的 _Discarded;一個都沒有才用英文。"""
@@ -240,6 +247,16 @@ class Config:
     glossary_extra_dirs: tuple[Path, ...] = ()
     glossary_fwiki: bool = False
     glossary_rules: Path | None = None
+    # 原件同步(originals.py,§3.8;會議助手 V2,使用者 2026-12-18、12-21 定):手機 App 放進 iCloud 原件資料夾的原件
+    # → 本機原件樹的同一個相對路徑。兩個都設才跑;orig_delete(留收據、刪 iCloud 那份)預設關,只在使用者本人的設定打開
+    orig_src: Path | None = None
+    # 第二個來源:Android 會議助手的 Google 雲端硬碟原件資料夾(使用者 2026-12-21 在 Android 那邊選),規則同上、收據各自分開
+    orig_gdrive_src: Path | None = None
+    orig_dest: Path | None = None
+    orig_delete: bool = False
+    # `collect --only` 這輪不收的收件匣(cli._only 拿掉的):原件同步的重疊檢查照樣要避開它們,
+    # 不然 `--only originals` 時收件匣全是 None,原件資料夾設在 _WikiBox 裡也照跑(2026-12-24 程式審查)
+    inboxes_off: tuple[Path, ...] = ()
     lang: str = SOURCE                  # 介面語言(i18n.py):朋友的設定檔 [general] language;使用者本人永遠 zh-Hant
 
     @property
@@ -467,7 +484,7 @@ class Config:
                  "wiki": {"dir", "raw", "label", "github", "branch", "pending", "discard", "intake",
                           "git_outside", "git_outside_reason"},
                  "mail": {"from", "to"}, "tools": {"doc2md", "claude", "ffmpeg"}, "general": {"language", "auto_update"},
-                 "scribe2md": {"sync_dir"}}
+                 "scribe2md": {"sync_dir"}, "originals": {"icloud", "gdrive", "raw", "delete"}}
         problems = [f"[{k}]" for k in data if k not in known]
         problems += [f"[{k}] {x}" for k, keys in known.items() for x in data.get(k, {}) if x not in keys]
         if problems:
@@ -496,6 +513,15 @@ class Config:
             raise ConfigError(L("設定檔 {path} 的 [scribe2md] sync_dir 要是路徑字串", path=path))
         if not isinstance(wiki.get("git_outside", False), bool):
             raise ConfigError(L("設定檔 {path} 的 [wiki] git_outside 只能是 true 或 false", path=path))
+        # 原件同步(§3.8):[originals] icloud／gdrive(手機 App 的原件資料夾,至少一個)與 raw(本機原件樹)都填才跑,delete 預設 false
+        orig = data.get("originals", {})
+        for k in ("icloud", "gdrive", "raw"):
+            if k in orig and not isinstance(orig[k], str):
+                raise ConfigError(L("設定檔 {path} 的 [originals] {key} 要是路徑字串", path=path, key=k))
+        if bool(orig.get("icloud") or orig.get("gdrive")) != bool(orig.get("raw")):
+            raise ConfigError(L("設定檔 {path} 的 [originals] raw 要跟 icloud 或 gdrive 一起填", path=path))
+        if not isinstance(orig.get("delete", False), bool):
+            raise ConfigError(L("設定檔 {path} 的 [originals] delete 只能是 true 或 false", path=path))
         if not isinstance(data.get("general", {}).get("auto_update", True), bool):
             raise ConfigError(L("設定檔 {path} 的 [general] auto_update 只能是 true 或 false", path=path))
 
@@ -529,6 +555,10 @@ class Config:
             icloud_restart=bool(inbox.get("icloud")) and PLATFORM == "darwin" and inbox.get("icloud_restart", True),
             auto_update=data.get("general", {}).get("auto_update", True),   # 朋友版兩個平台都預設打開(§7.9)
             glossary_dir=opt(sync_dir),
+            orig_src=opt(orig.get("icloud")),
+            orig_gdrive_src=opt(orig.get("gdrive")),
+            orig_dest=opt(orig.get("raw")),
+            orig_delete=orig.get("delete", False),
             futures=None,
             repos=(RepoConfig("main", wiki.get("label", L("知識庫", lang)), Path(wiki["dir"]), raw,
                               wiki.get("github", ""), wiki.get("branch", "master"), managed=True,

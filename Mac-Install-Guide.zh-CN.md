@@ -81,8 +81,8 @@
 | ⚠ ……在 iCloud 云盘(或 OneDrive、Dropbox……)里 | 知识库或原件文件夹放在同步文件夹里才会出现。**不要放在 OneDrive、iCloud 云盘、Dropbox、Google Drive 这类同步文件夹**(含被同步的「文稿」「桌面」):文件可能只留在云端、别台设备同时改会冒出冲突副本,知识库的版本记录被同步也会坏。直接 Enter 换一个位置(建议家目录的 `LLMWiki`);已经有的知识库要自己搬过去再重跑安装。坚持要放:打 `2`,看完后果打 `yes`,版本记录(git)改放在这台电脑的 wiki-feeder 文件夹、不放在同步文件夹——冲突副本、只在云端的文件不会因此消失 |
 | 【收件箱】会议助手发送的文件放在云端硬盘的收件文件夹…… | 先看它印的说明。「要收 iCloud 云盘的文件吗?」用 iPhone 就 Enter(找得到 iCloud 云盘时默认要收);「要收 OneDrive／Google 云端硬盘的文件吗?」默认不收,用 Android 的在 Google 云端硬盘那题打 **y**。每个要收的,文件夹 Enter(各自的 `_WikiBox`)、问「还没有,要创建吗?」再 Enter。可以选好几个,至少一个;没选的不会去看 |
 | 【声纹同步文件夹】有做安装说明第 7 节(手机与电脑共用声纹与名词对照表)吗? | 没做第 7 节就 Enter(默认 n)。做了就 **y**,再 Enter 接受建议的 `_ScribeSync`(跟 `_WikiBox` 同一层),或粘贴你建的文件夹;选到 `_WikiBox`、原件文件夹、知识库里面的会被挡下来重问 |
-| 要请 Claude 建好规则文件与目录索引吗? | (新的知识库才会问)Enter。Claude 会花 1～3 分钟写好 `CLAUDE.md` 与目录 `index.md`,用的是你的 Claude 额度 |
-| 要在 CLAUDE.md 最后补上「版本记录由 wiki-feeder 代管」吗? | Enter(要)。原本的规则不会被改,只在最后加一节 |
+| (不用回答)「✓ 已建好 CLAUDE.md、Wiki_Pages/index.md」 | (新的知识库才会出现)安装程序直接写好固定的规则文件 `CLAUDE.md` 与目录 `index.md`,用你选的语言,不花 Claude 额度。想改规则,之后直接编辑 `CLAUDE.md` |
+| 要在 CLAUDE.md 最后补上「版本记录由 wiki-feeder 代管」吗? | (原本就有 `CLAUDE.md` 才会问)Enter(要)。原本的规则不会被改,只在最后加一节 |
 | 【知识库名称】 | 摘要信上显示的名字,Enter 或打一个你喜欢的 |
 | 【转写】 | 已经有 Scribe2MD 会显示「找到 Scribe2MD …」直接过。没有会问「要下载安装 Scribe2MD 吗?」:回 **y** 下载(约 1 GB,会显示进度);**直接 Enter(默认 n)跳过** |
 | 【摘要信】寄件的 Gmail | 默认是你 Claude 登录的 Gmail;要用别的就打上去;不寄信就输入 `-` |

@@ -4,7 +4,7 @@
 
 **手機按下記錄,知識庫自己長出一頁。**
 
-wiki-agent 是一支在你電腦上常駐的小程式,替你照 Andrej Karpathy 的「LLM Wiki」做法維護個人知識庫(沒聽過 LLM Wiki?看〈[什麼是 LLM Wiki](What-is-LLM-Wiki.zh-TW.md)〉):
+wiki-agent 是一支在你電腦上常駐的小程式,替你照「LLM Wiki」做法維護個人知識庫(沒聽過 LLM Wiki?看〈[什麼是 LLM Wiki](What-is-LLM-Wiki.zh-TW.md)〉):
 
 1. 你在手機上把錄音、白板照片、掃描件、Office 檔丟進雲端硬碟的 `_WikiBox` 資料夾(iPhone 用 iCloud 雲碟、Android 用 Google 雲端硬碟)
 2. 電腦上的 wiki-agent 每分鐘看一次:把檔案收進原件資料夾 `Raw_Sources`,錄音與文件先轉成文字(用 Scribe2MD,安裝程式可以幫你下載;選裝:沒裝時文件與照片由 Claude 直接讀,錄音與影片要裝了才處理)

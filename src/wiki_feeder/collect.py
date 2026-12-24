@@ -138,6 +138,8 @@ def collect(cfg: Config, inboxes: list | None = None) -> Report:
             for inbox in inboxes:
                 heartbeat(cfg.lock_path)
                 _collect_one(cfg, inbox, ledger, report)
+        if cfg.orig_src is not None or cfg.orig_gdrive_src is not None:
+            _sync_originals(cfg, report)
     report.new_alerts = [m for m in report.alerts if _alert(cfg, m)]
     return report
 
@@ -163,6 +165,18 @@ def _collect_one(cfg: Config, inbox, ledger: Ledger, report: Report) -> None:
         inbox.finish()
     except Exception as e:  # noqa: BLE001
         _inbox_alert(inbox, e, report)
+
+
+def _sync_originals(cfg: Config, report: Report) -> None:
+    """原件同步(originals.py,§3.8):出任何事只記警示,不影響收件。"""
+    from . import originals
+    try:
+        r = originals.sync(cfg, lambda: heartbeat(cfg.lock_path))
+    except Exception as e:  # noqa: BLE001
+        log.exception(L("原件同步出錯"))
+        report.alerts.append(L("原件同步出錯:{e}", e=e))
+        return
+    report.alerts += r.alerts
 
 
 def _streak(cfg: Config, name: str, reset: bool = False) -> int:

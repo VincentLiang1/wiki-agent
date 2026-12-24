@@ -28,9 +28,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
-from wiki_feeder import doc2md, i18n, scribecore, syncdirs  # noqa: E402
+from wiki_feeder import doc2md, i18n, scribecore, syncdirs, wikitemplate  # noqa: E402
 from wiki_feeder.config import (CONFIG_FILE, DISCARD, INTAKE, LEGACY, LEGACY_PENDING, PENDING,  # noqa: E402
-                                SYSTEM_DIRS, Config, ConfigError, custom_dir_ok, folder_names, scribe_root_for,
+                                SYSTEM_DIRS, Config, ConfigError, custom_dir_ok, folder_names, paths_overlap, scribe_root_for,
                                 state_dir_for)
 from wiki_feeder.i18n import L, N_  # noqa: E402
 
@@ -454,12 +454,9 @@ SCRIBE_SYNC_DIR = "_ScribeSync"
 
 
 def overlapping(p: Path, guarded: list[Path]) -> Path | None:
-    """p 跟 guarded 裡哪一個重疊(相同、在裡面或包著它);都沒有回 None。跟 glossary.unsafe_out 同一套判斷,
-    安裝時還沒有 Config 所以另寫一份。"""
-    o = p.resolve()
+    """p 跟 guarded 裡哪一個重疊(相同、在裡面或包著它);都沒有回 None。判斷同 glossary.unsafe_out(config.paths_overlap)。"""
     for g in guarded:
-        r = g.resolve()
-        if o == r or r in o.parents or o in r.parents:
+        if paths_overlap(p, g):
             return g
     return None
 
@@ -487,28 +484,8 @@ def ask_scribe_sync(a: dict) -> str:
     return str(p)
 
 
-# 知識庫還沒建:照〈LLM Wiki 新手教學講義-桌面版〉第三步的建庫提示詞,請 claude 在 WIKI 裡搭骨架
-# (使用者 2026-10-20:「給的目錄不存在也幫忙建立,包含 CLAUDE.md」)。原文是 Windows 的路徑寫法,Mac 換成 /
-# 三種語言:知識庫用安裝時選的語言建(英文版另寫,簡中版整段手寫在 hans 覆寫裡)
-HANDOUT_PROMPT = N_("""請根據 Andrej Karpathy 的 LLM Wiki 設計模式,在這個資料夾裡幫我建立一套個人知識庫系統。
-- 原始資料在 {raw}(我放、你只讀不改),底下的 {pending}\\ 是統一入口:
-  我新丟的檔案一律先進 {pending}\\;你攝入前要先判讀內容歸屬,把檔案 mv 到 {raw} 底下
-  對應的主題子目錄(子目錄命名對齊 Wiki_Pages\\ 的群組)再開始編頁,頁面裡標的來源路徑寫
-  搬移後的位置,攝入完 {pending}\\ 必須是空的。把這套分流流程明文寫進 CLAUDE.md
-- {raw}{pending}\\ 裡的 PDF、Word、PowerPoint、Excel、掃描件、圖片、郵件、錄音錄影這類
-  二進位檔,由另一支程式(wiki-feeder)先轉成 Markdown,攝入時會告訴你轉好的檔在哪;
-  它說沒有轉寫的才直接讀原件。你不必自己安裝或執行任何轉檔工具,也不要把轉出來的檔寫回 {raw}。
-  這條也要寫進 CLAUDE.md
-- Wiki_Pages\\ 放你編譯出來的 Markdown 筆記,含一個 index.md 目錄索引
-- 根目錄寫一份 CLAUDE.md,定義你的角色(知識編譯器)、攝入/查詢/健檢的工作流程、繁體中文與 Markdown 的品質標準
-- 我不使用 Obsidian。所有頁面互連(含 index.md)一律用標準 Markdown 連結 [名稱](路徑.md),
-  禁止使用 Obsidian 的 wikilink 語法 [[名稱]],並把這條規則明文寫進 CLAUDE.md 的品質標準
-
-這是安裝程式在背景替我送的,沒有人能回答問題:偏好問題一律照你的建議做,不要停下來問。
-只在這個資料夾裡建檔;不要動 {raw}、不要執行 git(版本紀錄由另一支程式代管)。
-建好之後,用兩三句白話說你建了什麼。""")
-# 資料夾裡已經有東西(只是缺 CLAUDE.md)時多給的一句;程式另外比對、改到的一律還原
-KEEP_EXISTING = N_("\n這個資料夾裡已經有一些檔:已經有的檔一個都不要改、不要刪,只補缺的。")
+# 知識庫還沒建:程式直接寫入固定的 CLAUDE.md 與 Wiki_Pages/index.md(wikitemplate.py,使用者 2026-12-24;
+# 取代 2026-10-20 起「照講義的建庫提示詞請 claude 現寫」:每次內容不同、要花額度)。已經有的檔一個都不覆蓋。
 
 # 講義沒有 git 的部分:朋友的庫由 wiki-feeder 代管 git(spec §5.13),這一節由程式固定補在 CLAUDE.md 最後,
 # 不交給 claude 寫——它自己 commit 一筆,下一輪攝入就因「本機有沒驗證過的 commit」STOP(§5.6)
@@ -531,17 +508,6 @@ def git_section(pending: str = PENDING) -> str:
 def has_git_section(text: str) -> bool:
     """三種語言的標題都算(換了語言重跑安裝,不再補一次)。"""
     return any(h in text for h in i18n.variants(GIT_HEADING))
-
-
-def raw_ref(wiki: Path, raw: Path, windows: bool) -> str:
-    """提示詞裡的原件資料夾:與 WIKI 並排就照講義寫相對路徑,不然寫完整路徑。"""
-    sep = "\\" if windows else "/"
-    return f"..{sep}{raw.name}{sep}" if raw.parent == wiki.parent else f"{raw}{sep}"
-
-
-def handout_prompt(wiki: Path, raw: Path, windows: bool) -> str:
-    text = L(HANDOUT_PROMPT, raw=raw_ref(wiki, raw, windows), pending=folder_names(raw)[PENDING])
-    return text if windows else text.replace("\\", "/")
 
 
 def add_git_section(wiki: Path, pending: str = PENDING) -> bool:
@@ -579,10 +545,6 @@ def offer_glossary_section(wiki: Path) -> None:
         say(L("  ✓ 已補上"))
 
 
-def _existing(wiki: Path) -> dict[Path, bytes]:
-    return {p: p.read_bytes() for p in wiki.rglob("*") if p.is_file() and ".git" not in p.relative_to(wiki).parts}
-
-
 def ignore_md_cache(wiki: Path) -> bool:
     """講義的規則把轉檔的中間產物放在 WIKI 的 .md_cache/:程式代管 git 時會被「手動修改快照」整包收進去,
     庫越長越大。.gitignore 補一行排除;已經有就不動。回傳有沒有補。"""
@@ -595,48 +557,67 @@ def ignore_md_cache(wiki: Path) -> bool:
     return True
 
 
-def scaffold_wiki(claude: Path, wiki: Path, raw: Path, windows: bool, run=subprocess.run) -> tuple[bool, str]:
-    """照講義請 claude 建 CLAUDE.md、Wiki_Pages/index.md。只給讀寫檔案的工具(不給 Bash):它只需要建檔。
-    已經有的檔絕不覆蓋(使用者 2026-10-20:原本可能已經有知識庫的建置):先記下內容,建完被改到、刪掉的照原樣寫回。"""
-    wiki.mkdir(parents=True, exist_ok=True)
-    (raw / folder_names(raw)[PENDING]).mkdir(parents=True, exist_ok=True)
-    before = _existing(wiki)
-    # --setting-sources:不讀朋友知識庫裡的 .claude/settings.local.json(裡面可能放行 Bash(*) 之類,§6.2)
-    args = [str(claude), "-p", "--setting-sources", "user,project", "--output-format", "json", "--no-session-persistence",
-            "--max-budget-usd", "3",
-            "--permission-mode", "acceptEdits", "--tools", "Read,Write,Edit,Glob,Grep",
-            "--allowedTools", "Read", "Glob", "Grep"]
-    try:
-        r = run(args, cwd=wiki, input=handout_prompt(wiki, raw, windows) + (L(KEEP_EXISTING) if before else ""),
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1200)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        r = None
-        err = L("claude 跑不起來:{e}", e=e)
-    finally:
-        restored = [p for p, data in before.items() if not p.is_file() or p.read_bytes() != data]
-        for p in restored:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(before[p])
-    if r is None:
-        return False, err
-    try:
-        said = str(json.loads(r.stdout).get("result") or "").strip()
-    except ValueError:
-        said = (r.stdout + r.stderr).strip()[-500:]
-    if restored:
-        said += L("\n(它改到了原本就有的 {n} 個檔,已經照原樣還原)", n=len(restored))
-    missing = [n for n in ("CLAUDE.md", "Wiki_Pages/index.md") if not (wiki / n).is_file()]
-    if missing:
-        return False, L("沒建出 {missing}。claude 說:{said}", missing=L("、").join(missing), said=said or L("(沒有回應)"))
-    # 只查頁面:CLAUDE.md 裡「禁止 [[名稱]]」那條規則本身就有這兩個字
-    if any("[[" in p.read_text(encoding="utf-8", errors="replace") for p in (wiki / "Wiki_Pages").rglob("*.md")):
-        said += L("\n⚠ 裡面出現了 [[…]](Obsidian 的寫法):之後請它全部改成 [名稱](路徑.md)")
-    return True, said
+def scaffold_wiki(wiki: Path, raw: Path, pending: str) -> list[str]:
+    """建好 CLAUDE.md(安裝語言的固定範本＋代管 git 的一節)與 Wiki_Pages/index.md;缺哪個補哪個,
+    已經有的絕不覆蓋(使用者 2026-10-20:原本可能已經有知識庫的建置)——獨佔建立,寫入前才有的也不蓋。回傳建了哪些。"""
+    lang = i18n.get_lang()
+    files = {"CLAUDE.md": wikitemplate.claude_md(lang, wiki, raw, pending) + git_section(pending),
+             wikitemplate.INDEX: wikitemplate.index_md(lang)}
+    made = []
+    for rel, text in files.items():
+        p = wiki / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with open(p, "x", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        except FileExistsError:
+            continue
+        made.append(rel)
+    return made
 
 
-def ask_wiki(default: str = "", claude: Path | None = None, windows: bool = True,
-             out: dict | None = None) -> tuple[str, str]:
-    """知識庫與原件資料夾;不存在就建,沒有 CLAUDE.md 就照講義請 claude 建(使用者 2026-10-20)。
+# 手機會議助手 App 的原件資料夾(iCloud／Google 雲端硬碟的 LLM_Wiki/Raw_Sources):App 在裡面用 _pending/ 暫放原件、
+# 寫 _moved.jsonl 收據;Mac、Windows 不分大小寫,_pending 與這裡的 _Pending 是同一個資料夾——
+# 自動攝入會把 App 還沒同步完的原件當新檔拿走(使用者 2026-12-24:擋下,不只提醒;spec §5.13)
+RAW_QUESTION = N_("【原件資料夾】Raw_Sources(主題群組是它底下的資料夾;與 WIKI 並排)")
+APP_MARKS = ("_moved.jsonl",)
+APP_PENDING = "_pending"
+APP_TAIL = ("llm_wiki", "raw_sources")
+APP_ICLOUD = "iCloud~tw~vli~scribe2md"      # App 的 iCloud 容器(Mobile Documents 底下)
+
+
+def app_originals(raw: Path, sync_kind=None) -> bool:
+    """raw 是不是手機 App 的原件資料夾:在 App 的 iCloud 容器裡、雲端同步資料夾裡的 LLM_Wiki/Raw_Sources、裡面有 App 的收據,
+    或有一個剛好叫 _pending 的資料夾(列目錄比對原名:不分大小寫的磁碟上 (raw / "_pending").is_dir() 對 _Pending 也成立)。
+    LLM_Wiki/Raw_Sources 只在雲端同步資料夾裡才算:電腦上自己照講義建的庫也可能叫這個名字。"""
+    sync_kind = sync_kind or sync_kind_of
+    if APP_ICLOUD in raw.parts:
+        return True
+    if tuple(x.casefold() for x in raw.parts[-2:]) == APP_TAIL and sync_kind(raw):
+        return True
+    try:
+        names = set(os.listdir(raw))
+    except OSError:
+        return False
+    return APP_PENDING in names or any(m in names for m in APP_MARKS)
+
+
+APP_REFUSAL = N_("  {path} 是手機會議助手 App 的原件資料夾(App 在裡面暫放原件、寫收據),不能同時當 Wiki Agent 的原件資料夾:"
+                 "請選另一個資料夾")
+
+
+def not_app(raw: Path, wiki: Path) -> Path:
+    """原件資料夾是手機 App 的就說明、請他另選,直到不是為止。"""
+    while app_originals(raw):
+        say(L(APP_REFUSAL, path=raw))
+        raw = Path(pick(L(RAW_QUESTION), True,
+                        str(wiki.parent / "Raw_Sources"))).resolve()
+    return raw
+
+
+def ask_wiki(default: str = "", out: dict | None = None) -> tuple[str, str]:
+    """知識庫與原件資料夾;不存在就建(使用者 2026-10-20),沒有 CLAUDE.md 就寫入固定範本(2026-12-24)。
+    原件資料夾不可是手機 App 的原件資料夾(app_originals)。
     在雲端同步資料夾裡就提醒(§5.15):知識庫照樣用的話 out["git_outside_reason"] 記下原因。"""
     out = {} if out is None else out
     while True:
@@ -655,7 +636,10 @@ def ask_wiki(default: str = "", claude: Path | None = None, windows: bool = True
         break
     guess = w.parent / "Raw_Sources"
     while True:
-        r = Path(pick(L("【原件資料夾】Raw_Sources(主題群組是它底下的資料夾;與 WIKI 並排)"), True, str(guess)))
+        r = Path(pick(L(RAW_QUESTION), True, str(guess)))
+        if app_originals(r):
+            say(L(APP_REFUSAL, path=r))
+            continue
         kind = sync_kind_of(r)
         if kind and not keep_synced(r, kind, wiki=False):
             continue
@@ -668,14 +652,8 @@ def ask_wiki(default: str = "", claude: Path | None = None, windows: bool = True
     pending = folder_names(r)[PENDING]
     (r / pending).mkdir(exist_ok=True)
     if not (w / "CLAUDE.md").is_file():
-        if claude and yes(L("  {path} 裡還沒有 CLAUDE.md:要請 Claude 建好規則檔與目錄索引嗎?(約 1～3 分鐘,用你的 Claude 額度)", path=w)):
-            say(L("  Claude 正在建……"))
-            ok, said = scaffold_wiki(claude, w, r, windows)
-            say(f"  {'✓' if ok else '✗'} {said}")
-        if not (w / "CLAUDE.md").is_file():
-            say(L("  ⚠ 還是沒有 CLAUDE.md:自動攝入會照不到規則。之後重跑安裝(問「沿用這份」時打 n),"
-                  "知識庫選同一個資料夾,就會再問一次要不要請 Claude 建"))
-            return str(w), str(r)
+        made = scaffold_wiki(w, r, pending)
+        say(L("  ✓ 已建好 {files}(照固定範本;想改規則直接編輯 CLAUDE.md)", files=L("、").join(made)))
     finish_wiki(w, pending)
     return str(w), str(r)
 
@@ -823,10 +801,12 @@ def ask_existing_wiki(default: str, claude: Path | None,
         md_raw = claude_find_raw(claude, wiki)
     if md_raw is None:
         say(L("  CLAUDE.md 裡找不到存在的原件資料夾,請自己選"))
-        raw = Path(pick(L("【原件資料夾】Raw_Sources(主題群組是它底下的資料夾;與 WIKI 並排)"), True,
+        raw = Path(pick(L(RAW_QUESTION), True,
                         str(wiki.parent / "Raw_Sources"))).resolve()
     else:
         raw = md_raw
+    if app_originals(raw):
+        raw, md_raw = not_app(raw, wiki), None      # CLAUDE.md 寫的那個不能用:之後不再勸他改回去
     out = {} if out is None else out
     kind = sync_kind_of(wiki)
     if kind:
@@ -841,11 +821,12 @@ def ask_existing_wiki(default: str, claude: Path | None,
     say(L("  原件資料夾:{path}", path=raw))
     say(L("  新檔入口:{path}", path=raw / names[PENDING]))
     if not yes(L("  照 CLAUDE.md 這樣設定對嗎?")):
-        v = Path(pick(L("【原件資料夾】Raw_Sources(主題群組是它底下的資料夾;與 WIKI 並排)"), True, str(raw))).resolve()
+        v = Path(pick(L(RAW_QUESTION), True, str(raw))).resolve()
         raw = insist(md_raw, v) if md_raw is not None else v
         while not custom_dir_ok(v := ask(L("【新檔入口】原件資料夾底下放新檔的資料夾"), names[PENDING])):
             say(L("  {name} 不能當資料夾名(要一層、不可以 . 開頭、不可以有 \\ / : * ? \" < > |)", name=v))
         names = with_pending(names, insist(md_pending, v) if md_pending else v)
+    raw = not_app(raw, wiki)     # 上面「不對」那裡可能改選了別的資料夾:再查一次
     kind = sync_kind_of(raw)
     if kind and not keep_synced(raw, kind, wiki=False):
         move_first(raw)
@@ -859,7 +840,7 @@ def ask_existing_wiki(default: str, claude: Path | None,
 
 
 def ask_library(default_new: str, existing: Path | None, claude: Path | None,
-                windows: bool, out: dict | None = None) -> tuple[str, str, dict[str, str] | None]:
+                out: dict | None = None) -> tuple[str, str, dict[str, str] | None]:
     """設定的第一題(使用者 2026-10-27):已經有知識庫就照它的 CLAUDE.md,沒有才走新建(ask_wiki)。
     回傳 (知識庫, 原件資料夾, 系統資料夾名);名字是 None 就照磁碟(render_config 用 folder_names)。"""
     if yes(L("【知識庫】你已經有 LLM Wiki(有 CLAUDE.md 的知識庫資料夾)了嗎?"), existing is not None):
@@ -867,7 +848,7 @@ def ask_library(default_new: str, existing: Path | None, claude: Path | None,
         if got:
             return got
         say(L("  改成新建一個知識庫"))
-    w, r = ask_wiki(default_new, claude, windows, out)
+    w, r = ask_wiki(default_new, out)
     return w, r, None
 
 
@@ -1009,7 +990,7 @@ def main(argv: list[str] | None = None) -> int:
         say(L("\n=== 設定(每一題都可以貼上路徑;路徑有預設值時直接按 Enter) ==="))
         a = {"lang": lang}
         a["wiki"], a["raw"], a["folders"] = ask_library(str(default_wiki(home)),
-                                                        find_wiki(home, (Path("C:/"), Path("D:/"))), claude, True, a)
+                                                        find_wiki(home, (Path("C:/"), Path("D:/"))), claude, a)
         a.update(ask_inboxes(find_clouds_windows(home, dict(os.environ), syncdirs.probe("win32").labels), True))
         a["scribe_sync"] = ask_scribe_sync(a)
         a["label"] = ask(L("【知識庫名稱】摘要信上顯示的名字"), L("知識庫"))

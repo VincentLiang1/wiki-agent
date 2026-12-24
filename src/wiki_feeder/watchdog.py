@@ -32,7 +32,7 @@ from .config import Config
 from .i18n import L
 from .ingest import STOP_PERMPROBE
 from .ledger import Ledger
-from .osplat import WINDOWS, is_placeholder, oem_decode, pid_alive, try_lock, unlock
+from .osplat import WINDOWS, icloud_stub_target, is_placeholder, oem_decode, pid_alive, try_lock, unlock
 
 log = logging.getLogger(__name__)
 
@@ -522,8 +522,8 @@ def inbox_placeholders(folder: Path | None) -> list[str] | None:
         for root, _dirs, files in os.walk(folder, onerror=_raise):
             for fn in files:
                 rel = os.path.relpath(os.path.join(root, fn), folder)
-                if fn.startswith(".") and fn.endswith(".icloud"):
-                    found.append(os.path.join(os.path.dirname(rel), fn[1:-len(".icloud")]))
+                if (real := icloud_stub_target(fn)) is not None:
+                    found.append(os.path.join(os.path.dirname(rel), real))
                 elif is_placeholder(os.stat(os.path.join(root, fn), follow_symlinks=False)):
                     found.append(rel)
     except OSError:

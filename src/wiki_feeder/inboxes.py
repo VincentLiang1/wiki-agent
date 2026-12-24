@@ -24,7 +24,7 @@ from . import gitsync
 from .config import FuturesConfig
 from .i18n import L, N_
 from .mover import is_dataless
-from .osplat import download_cmd, read_to_download_cmd
+from .osplat import download_cmd, icloud_stub_target, read_to_download_cmd
 from .proc import run_net
 
 log = logging.getLogger(__name__)
@@ -62,6 +62,20 @@ def _ignored(name: str) -> bool:
     # Icon\r:Finder 自訂圖示;~$*、*.tmp:Office 暫存檔
     return (name.startswith(".") or name == "Icon\r" or name.startswith("~$") or name.endswith(".tmp")
             or name.lower().endswith(GOOGLE_SHORTCUTS))
+
+
+def request_download(path: Path, read: bool, label: str) -> None:
+    """請雲端把佔位檔下載下來(收件匣與原件同步共用):iCloud 用 brctl,Google 雲端硬碟讀一個位元組(read)。"""
+    cmd = read_to_download_cmd(str(path)) if read else download_cmd(str(path))
+    if cmd is None:
+        return
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.warning(L("%s:要求下載 %s 失敗:%s"), label, path, e)
+        return
+    if r.returncode:   # 以前不看結束碼:launchd 底下 Drive 每輪都下載失敗,log 只有「這輪先不取」(2026-11-23)
+        log.warning(L("%s:要求下載 %s 失敗:%s"), label, path, (r.stderr or r.stdout or "").strip()[-300:] or r.returncode)
 
 
 def _group(cands: list[Candidate]) -> list[list[Candidate]]:
@@ -105,9 +119,9 @@ class FolderInbox:
             dirnames[:] = [d for d in dirnames if not d.startswith(".")]
             for fn in filenames:
                 p = Path(dirpath) / fn
-                if fn.startswith(".") and fn.endswith(".icloud"):
+                if (real := icloud_stub_target(fn)) is not None:
                     # 舊式 iCloud 佔位檔 .名稱.icloud:請它下載,這輪不取
-                    self._request_download(p.with_name(fn[1:-len(".icloud")]))
+                    self._request_download(p.with_name(real))
                     continue
                 if _ignored(fn) or not p.is_file():
                     continue
@@ -129,19 +143,8 @@ class FolderInbox:
         return groups
 
     def _request_download(self, path: Path) -> None:
-        if not self.trigger_download:
-            return
-        cmd = read_to_download_cmd(str(path)) if self.read_download else download_cmd(str(path))
-        if cmd is None:
-            return
-        try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        except (OSError, subprocess.SubprocessError) as e:
-            log.warning(L("%s:要求下載 %s 失敗:%s"), self.name, path, e)
-            return
-        if r.returncode:   # 以前不看結束碼:launchd 底下 Drive 每輪都下載失敗,log 只有「這輪先不取」(2026-11-23)
-            log.warning(L("%s:要求下載 %s 失敗:%s"), self.name, path,
-                        (r.stderr or r.stdout or "").strip()[-300:] or r.returncode)
+        if self.trigger_download:
+            request_download(path, self.read_download, self.name)
 
     def release(self, c: Candidate) -> None:
         c.path.unlink()

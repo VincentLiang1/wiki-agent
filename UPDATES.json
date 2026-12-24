@@ -1,5 +1,13 @@
 [
  {
+  "source": "ffe7367",
+  "date": "2026-12-24",
+  "needs_human": false,
+  "zh-Hant": "- 新建的知識庫:安裝程式直接寫好固定的規則檔 CLAUDE.md 與目錄 index.md(跟手機會議助手同一份規則,照你選的語言),不再花 Claude 額度、每次內容都一樣;已經有的檔一個都不動\n- 安裝時原件資料夾如果選到手機會議助手 App 的原件資料夾,會請你另選(兩邊共用會互相搶檔)\n- 安全:攝入時抓網頁圖片,IPv6 位址只收一般的公開位址\n- 為會議助手 App 2.0.0 預先準備的原件同步(還沒開放,不必做任何事);說明文件小修\n- 不必做任何事",
+  "zh-Hans": "- 新建的知识库:安装程序直接写好固定的规则文件 CLAUDE.md 与目录 index.md(跟手机会议助手同一份规则,照你选的语言),不再花 Claude 额度、每次内容都一样;已经有的文件一个都不动\n- 安装时原件文件夹如果选到手机会议助手 App 的原件文件夹,会请你另选(两边共用会互相抢文件)\n- 安全:摄入时抓网页图片,IPv6 地址只收一般的公开地址\n- 为会议助手 App 2.0.0 预先准备的原件同步(还没开放,不必做任何事);说明文档小修\n- 不必做任何事",
+  "en": "- New knowledge bases: the installer now writes the standard rules file CLAUDE.md and the index.md table of contents itself (the same rules as the Notetaker phone app, in the language you picked), without using your Claude quota and identical every time; files you already have are never touched\n- If you pick the Notetaker phone app's originals folder as your originals folder during setup, you are asked to choose another one (sharing it makes the two fight over files)\n- Security: when ingest fetches web images, only ordinary public IPv6 addresses are accepted\n- Groundwork for originals sync with Notetaker app 2.0.0 (not available yet, nothing to do); small documentation fixes\n- Nothing to do"
+ },
+ {
   "source": "a1e43a5",
   "date": "2026-12-21",
   "needs_human": false,
