@@ -872,7 +872,7 @@ def _finish_rebase_on_recent(rc: RepoConfig, merged: list[str] | None = None) ->
     repo = rc.repo_dir
 
     def g(*a: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", *a], cwd=repo, capture_output=True, text=True, encoding="utf-8",
+        return subprocess.run(["git", *a], cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace",
                               env=dict(os.environ, GIT_EDITOR="true"))
 
     pages: list[str] = []
@@ -884,14 +884,17 @@ def _finish_rebase_on_recent(rc: RepoConfig, merged: list[str] | None = None) ->
         if not conflicted or any(_merger(f) is None for f in conflicted):
             return False
         for f in conflicted:
-            try:
-                blobs = [g("show", f":{n}:{f}") for n in (1, 2, 3)]
-            except UnicodeDecodeError:
-                return False       # 不是 UTF-8 的頁(手動放的 Big5):照舊等人,不可讓整輪(與之後每一輪)當掉
+            # 讀位元組、自己解碼:交給 subprocess 的話,Windows 是在它的讀取執行緒裡解碼,失敗不會丟出來,
+            # 只拿到 None、後面 TypeError(2026-12-25 Windows 實測)
+            blobs = [subprocess.run(["git", "show", f":{n}:{f}"], cwd=repo, capture_output=True) for n in (1, 2, 3)]
             if any(b.returncode != 0 for b in blobs):
                 return False
+            try:
+                base, upstream, mine = (b.stdout.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n") for b in blobs)
+            except UnicodeDecodeError:
+                return False       # 不是 UTF-8 的頁(手動放的 Big5):照舊等人,不可讓整輪(與之後每一輪)當掉
             # rebase 時 :2: 是遠端(加上已經重放好的),:3: 是正在重放的這一筆
-            text = _merger(f)(blobs[0].stdout, blobs[1].stdout, blobs[2].stdout)
+            text = _merger(f)(base, upstream, mine)
             if text is None:
                 return False
             (repo / f).write_text(text, encoding="utf-8", newline="\n")   # Windows 預設寫 CRLF

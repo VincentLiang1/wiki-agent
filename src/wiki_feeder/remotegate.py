@@ -38,6 +38,10 @@ ALLOWED_DIRS = ("wiki_pages/", "_inbox/", "memory/")
 ALLOWED_FILES = ("claude.md", "_filing.jsonl", ".gitignore")
 # 攝入後驗證守的檔名(ingest.GUARDED_NAMES)加上這裡多擋的兩個;CLAUDE.md 另外判斷(根目錄的照收)
 BANNED_PARTS = tuple(x for x in GUARDED_NAMES if x != "claude.md") + (".claude", ".gitattributes")
+# Windows 的 8.3 短檔名:磁碟上已經有 .claude 時,git 取出 CLAUDE~1/settings.json 就寫進 .claude/(2026-12-25 Windows 實測,
+# git 不擋)。短檔名=原名前幾碼(或前兩碼加四碼雜湊)加 ~數字,所以只認前兩碼對得上 BANNED_PARTS 的,「10~12.md」照收
+SHORT_NAME = re.compile("(?:" + "|".join(sorted({x.lstrip(".")[:2] for x in BANNED_PARTS}))
+                        + r")[a-z0-9_]{0,4}~\d+(?:\.[^.]{0,3})?")
 SHRINK_SKIP = ("_inbox/", "_filing.jsonl")
 MAX_LISTED = 5
 MAX_SHOWN = 160
@@ -62,9 +66,9 @@ def _ancestor(repo: Path, a: str, b: str) -> bool:
 
 def banned(path: str) -> str | None:
     """會被 Claude Code 或 git 當成設定照著執行的路徑,回傳原因。比對不分大小寫:Mac、Windows 的磁碟不分。
-    結尾的點與空白、冒號以後(NTFS 資料流)、反斜線照 Windows 開檔時的看法還原再比。"""
+    結尾的點與空白、冒號以後(NTFS 資料流)、反斜線、短檔名照 Windows 開檔時的看法還原再比。"""
     parts = [x.split(":")[0].rstrip(". ") for x in re.split(r"[/\\]", path.casefold())]
-    if any(x in BANNED_PARTS for x in parts):
+    if any(x in BANNED_PARTS or SHORT_NAME.fullmatch(x) for x in parts):
         return L("{path}(會被 Claude Code 或 git 當成設定、照著執行)", path=path)
     if len(parts) > 1 and parts[-1] == "claude.md":
         return L("{path}(子資料夾的規則檔:讀到那裡時載入,使用者看不到)", path=path)

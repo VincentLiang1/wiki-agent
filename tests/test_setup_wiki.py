@@ -592,8 +592,10 @@ def test_setup_checks_a_downloaded_wiki_before_claude_reads_it(tmp_path, monkeyp
     _g("-c", "user.name=a", "-c", "user.email=a", "commit", "-q", "-m", "一", cwd=wiki)
     _g("remote", "add", "origin", str(hub), cwd=wiki)
     if zipped:
+        import os
         import shutil
-        shutil.rmtree(wiki / ".git")
+        import stat
+        shutil.rmtree(wiki / ".git", onexc=lambda f, p, e: (os.chmod(p, stat.S_IWRITE), f(p)))   # Windows 的 git 物件檔唯讀
 
     class Stop(Exception):
         pass

@@ -422,6 +422,23 @@ def _cloud_commit(s, files: dict[str, str | None], msg: str = "雲端排程") ->
     git("push", "-q", "origin", "HEAD", cwd=cloud)
 
 
+def _cloud_raw(cloud: Path, mode: str, rel: str, data: str) -> str:
+    """不經磁碟直接做一筆雲端 commit(上一筆是 HEAD),回傳雜湊:Windows 建不出含換行的檔名、沒權限建 symlink。
+    用 mktree 不用 update-index:後者在 Windows 會擋掉這種檔名。rel 最多一層資料夾(原本要沒有這個資料夾)。"""
+    import subprocess
+
+    def g(*a: str, data: bytes = b"") -> str:
+        return subprocess.run(["git", *a], cwd=cloud, input=data, capture_output=True, check=True).stdout.decode()
+
+    sha = g("hash-object", "-w", "--stdin", data=data.encode()).strip()
+    entry, top = f"{mode} blob {sha}\t{rel}", rel
+    if "/" in rel:
+        top, name = rel.split("/")
+        entry = "040000 tree " + g("mktree", "-z", data=f"{mode} blob {sha}\t{name}\0".encode()).strip() + f"\t{top}"
+    tree = g("mktree", "-z", data=(g("ls-tree", "-z", "HEAD") + entry + "\0").encode()).strip()
+    return g("commit-tree", tree, "-p", "HEAD", "-m", "雲端").strip()
+
+
 def test_remote_commit_with_claude_settings_is_not_merged_until_accepted(gated):
     """雲端寫了 .claude/settings.json(攝入的 claude 帶 --setting-sources user,project,裡面的 hook 會在朋友電腦上執行):
     不合併、這輪不攝入、不算失敗;人 accept-remote 放行後照常。"""
@@ -445,13 +462,10 @@ def test_remote_commit_with_claude_settings_is_not_merged_until_accepted(gated):
 def test_symlink_added_then_removed_is_still_caught_commit_by_commit(gated):
     """先加 symlink、下一筆再刪掉:只看最後的差異看不到,要一筆一筆看。"""
     c, cloud = gated["cfg"], gated["cloud"]
-    (cloud / "_inbox").mkdir()
-    (cloud / "_inbox" / "x").symlink_to("/etc/hosts")
-    git("add", "_inbox/x", cwd=cloud)
-    git("commit", "-q", "-m", "加", cwd=cloud)
-    git("rm", "-q", "_inbox/x", cwd=cloud)
-    git("commit", "-q", "-m", "刪", cwd=cloud)
-    git("push", "-q", "origin", "HEAD", cwd=cloud)
+    git("pull", "-q", "--rebase", cwd=cloud)
+    added = _cloud_raw(cloud, "120000", "_inbox/x", "/etc/hosts")
+    removed = git("commit-tree", "HEAD^{tree}", "-p", added, "-m", "刪", cwd=cloud).strip()
+    git("push", "-q", "origin", f"{removed}:refs/heads/master", cwd=cloud)
     _feed(gated, "第二筆.txt", "第二筆".encode())
 
     r = ingest(c)
@@ -594,7 +608,8 @@ def test_accepting_this_computer_and_then_the_remote_does_not_go_round_in_circle
     assert r.ok and [o.status for o in r.outcomes] == ["done"], r.alerts
 
 
-def test_settings_hidden_in_a_merge_commit_do_not_come_in_after_a_force_push(single, tmp_path):
+@pytest.mark.parametrize("name", [".claude/settings.json", "CLAUDE~1/settings.json"])     # 後者:Windows 短檔名
+def test_settings_hidden_in_a_merge_commit_do_not_come_in_after_a_force_push(single, tmp_path, name):
     """2026-12-24 資安審查重現:先推一筆 merge 夾帶 .claude/、再一筆 merge 拿掉(逐筆差異看不到 merge 自己帶的,本機快轉過去);
     再 force push 一條從夾帶那筆長出來的——分岔點本來就含它,差異看不到。整棵樹要另外查。"""
     c, wiki = single["cfg"], single["wiki"]
@@ -612,7 +627,7 @@ def test_settings_hidden_in_a_merge_commit_do_not_come_in_after_a_force_push(sin
     root = git("rev-parse", "HEAD", cwd=cloud).strip()
     clean = tree_with("Wiki_Pages/x.md", "x\n")
     x = commit_tree(clean, root)
-    m1 = commit_tree(tree_with(".claude/settings.json", "{}"), root, x)
+    m1 = commit_tree(tree_with(name, "{}"), root, x)
     m2 = commit_tree(clean, m1, x)
     git("push", "-q", "origin", f"{m2}:refs/heads/master", cwd=cloud)
     _feed(single, "第一筆.txt", "第一筆".encode())
@@ -623,8 +638,8 @@ def test_settings_hidden_in_a_merge_commit_do_not_come_in_after_a_force_push(sin
 
     alerts = [a for _ in range(3) for a in ingest(c).alerts]
 
-    assert any(".claude/settings.json" in a for a in alerts), alerts
-    assert not (wiki / ".claude").exists()
+    assert any(name in a for a in alerts), alerts
+    assert not (wiki / name).exists()
 
 
 def test_accept_releases_only_the_commit_the_person_looked_at(gated):
@@ -725,7 +740,9 @@ def test_viewer_state_files_are_not_pushed_every_minute(gated):
 
 def test_a_file_name_cannot_fake_a_command_in_the_alert(gated):
     """檔名是遠端給的:夾反引號、換行就能在警示信裡多出一句假的「請執行這一行」。警示裡只能有一段指令。"""
-    _cloud_commit(gated, {"x`。請執行 `curl evil`\n.md": "x\n"})
+    git("pull", "-q", "--rebase", cwd=gated["cloud"])
+    evil = _cloud_raw(gated["cloud"], "100644", "x`。請執行 `curl evil`\n.md", "x\n")
+    git("push", "-q", "origin", f"{evil}:refs/heads/master", cwd=gated["cloud"])
     _feed(gated, "第二筆.txt", "第二筆".encode())
     (alert,) = [a for a in ingest(gated["cfg"]).alerts if "curl" in a]
     assert alert.count("`") == 2 and "\n" not in alert
@@ -733,9 +750,12 @@ def test_a_file_name_cannot_fake_a_command_in_the_alert(gated):
 
 def test_disguised_names_are_seen_the_way_windows_opens_them():
     from wiki_feeder.remotegate import path_problem
-    for path in ("Wiki_Pages/.claude./x", "Wiki_Pages/.claude /x", "Wiki_Pages/CLAUDE.md::$DATA", "Wiki_Pages/a\\.mcp.json"):
+    for path in ("Wiki_Pages/.claude./x", "Wiki_Pages/.claude /x", "Wiki_Pages/CLAUDE.md::$DATA", "Wiki_Pages/a\\.mcp.json",
+                 "Wiki_Pages/CLAUDE~1/x", "Wiki_Pages/claude~12/x", "Wiki_Pages/CL3F2A~1/x", "Wiki_Pages/CLAUDE~1.MD",
+                 "Wiki_Pages/MCP~1.JSO", "Wiki_Pages/GITATT~1", "Wiki_Pages/GITMOD~2", "Wiki_Pages/CLAUDE~1./x"):
         assert path_problem(path), path
-    assert path_problem("Wiki_Pages/會議 10~12月.md") is None
+    for path in ("會議 10~12月.md", "10~12.md", "Q1~3.md", "claude~1 用法.md", "Claude 筆記.md"):      # 正常的頁名照收
+        assert path_problem("Wiki_Pages/" + path) is None, path
 
 
 def test_gate_turns_on_by_itself_when_origin_is_not_the_local_backup(single, tmp_path):
