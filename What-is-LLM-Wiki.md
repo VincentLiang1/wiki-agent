@@ -25,7 +25,7 @@ You just add material, and the AI will:
 
 The more you add and the more you ask, the more complete the knowledge base becomes. This is what he calls "knowledge that compounds."
 
-**Want to see a finished one first?** The Notetaker app includes a demo Wiki you can open without signing in (Settings › LLM Wiki › See the demo Wiki).
+**Want to see a finished one first?** The Notetaker app includes a Demo LLM Wiki you can open without signing in (Settings › Switch Mode › See the Demo LLM Wiki).
 
 ## How is this different from just asking an AI?
 
@@ -70,11 +70,11 @@ You can also drop whiteboard photos, scans and Office files straight into that f
 
 ### Can I switch later?
 
-The notes are the same kind of text files either way, and they stay with you. But handing the organizing over to the other way is not possible yet, so pick one way from the start:
+Yes. The notes are the same kind of text files either way, and they stay with you; the same knowledge base can be organized by the phone for a while and by the computer for a while:
 
-- If your computer does the organizing, you can read and search the knowledge base on your phone once you put it on GitHub (as a private repo; for now you have to do that yourself)
-- A repo the app created and a knowledge base Wiki Agent created receive files in different ways, so neither can be handed to the other side to organize; switching to the other way creates a new knowledge base
-- Originals such as PDFs and photos are not on GitHub
+- **Phone to computer**: get the repo the app created onto your computer with `git clone` (don't use "Download ZIP" on the GitHub website: that has no version history and can't connect back to GitHub), choose "I already have an LLM Wiki" when installing Wiki Agent, and the computer organizes it from then on
+- **Computer to phone**: put the knowledge base in a private GitHub repo of your own (steps under "Let your phone organize it too" in the [Windows](Windows-Install-Guide.md) / [Mac](Mac-Install-Guide.md) install guide), choose "Yes, use a repo I have" in the app, and the cloud schedule organizes it from then on
+- Originals such as PDFs and photos are not on GitHub and don't move over
 
 ## What does the knowledge base look like?
 

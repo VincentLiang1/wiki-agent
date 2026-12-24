@@ -121,6 +121,33 @@ Claude 會改正頁面,同時把這條記進知識庫的名詞校正表(`memory/
 
 ⚠️ wiki-agent 自動轉寫錄音時不會套用聲紋,逐字稿裡是「講者1」「講者2」。要名字的話,先在手機 App 或會議助手電腦版裡轉好、命名,再把逐字稿送進 `_WikiBox`。
 
+## (選做)改成手機也能整理:把知識庫放上 GitHub
+
+會議助手 App 2.0.0 以上(即將推出)可以改由手機的雲端排程整理同一個知識庫,不用一直開著這台電腦。做法是把知識庫放上你自己的 GitHub 私人 repo:
+
+1. 到 GitHub 網頁建一個**空的私人 repo**(**不要**勾 README、.gitignore、授權,不然 repo 一開始就有內容,推不上去)
+2. 打開命令視窗(開始功能表搜尋「命令提示字元」),到知識庫資料夾(例如 `C:\Users\<帳號>\LLMWiki\WIKI`;用你自己的位置),依序輸入(`<帳號>`、`<repo>` 換成你的):
+
+   ```
+   cd "C:\Users\<帳號>\LLMWiki\WIKI"
+   git remote set-url origin https://github.com/<帳號>/<repo>.git
+   git push -u origin master
+   ```
+
+   第一次會跳出 GitHub 的登入視窗,登入後 Windows 會記在認證管理員。⚠️ 要用這台電腦平常登入的帳號做:背景排程也是用這個帳號推
+3. 重跑一次安裝(雙擊 `C:\wiki-agent` 裡的 **Install.bat**;沿用原本的設定就好)。最後一步會用背景排程的方式試讀、試推 GitHub,不行會說怎麼辦;CLAUDE.md 裡「版本紀錄」那一節會換成接 GitHub 的寫法,一分鐘內程式會自己把它推上 GitHub(電腦要開著)
+4. 手機 App 選「有，用我已經有的 repo」,選剛才那個 repo
+
+- 換過去之後,這台電腦照樣可以繼續自動整理(每次推之前會先跟上 GitHub 上的新內容);不想讓電腦整理了,照下面「移除」停掉排程
+- 程式原本留在 `wiki-origin.git` 的本機備份不會被刪,也不必刪;推送失敗時什麼都沒變,把網址改回來(`git remote set-url origin` 接原本那個 `wiki-origin.git` 的位置)就還原
+- PDF、照片、錄音這些原件在 `Raw_Sources`,不在 GitHub 上,不會跟著過去
+
+### 反過來:手機那邊在整理的庫,改由這台電腦整理
+
+1. 打開命令視窗(開始功能表搜尋「命令提示字元」),用 `git clone https://github.com/<帳號>/<repo>.git` 把 repo 下載到電腦(例如放成 `C:\Users\<帳號>\LLMWiki\WIKI`)。⚠️ 不要用 GitHub 網頁的「Download ZIP」:那樣沒有版本紀錄,接不回 GitHub。第一次會跳出 GitHub 的登入視窗,登入後 Windows 會記在認證管理員
+2. 安裝 wiki-agent 時,問「你已經有 LLM Wiki 了嗎」回答 y、貼上那個資料夾裡的 CLAUDE.md。分支照 GitHub 的預設分支自己讀,最後一步會試推
+3. PDF、照片這些原件不在 GitHub 上,不會跟著下來;之後新的原件放在知識庫旁邊的原件資料夾
+
 ## 更新
 
 **平常不必自己動手**:程式一天查一次新版,最新版發佈滿 1 天就自己換上——等正在處理的那一輪做完才換,換完先試讀收件匣與知識庫,讀不到就自己退回原本的版本。每次自動更新另外寄一封信(有設摘要信的話):

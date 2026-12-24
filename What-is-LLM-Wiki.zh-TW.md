@@ -25,7 +25,7 @@ LLM Wiki 是 AI 專家 Andrej Karpathy(前 Tesla AI 總監、OpenAI 創始成員
 
 資料越多、問得越多,知識庫就越完整,這就是它說的「知識會複利」。
 
-**想先看成品?**會議助手 App 裡有一份「示範 Wiki」,不用登入就能看(設定 › LLM Wiki › 看示範 Wiki)。
+**想先看成品?**會議助手 App 裡有一份「示範 LLM Wiki」,不用登入就能看(設定 › 模式切換 › 看示範 LLM Wiki)。
 
 ## 跟平常直接問 AI 有什麼不同?
 
@@ -70,11 +70,11 @@ repo 就是 GitHub 上的一個資料夾,不用懂 Git,App 會幫你建好。Cla
 
 ### 之後可以換嗎?
 
-筆記都是同一種文字檔,都在你手上。但換人整理目前還不能直接接上,建議一開始就選定一種:
+可以。筆記都是同一種文字檔,都在你手上;同一個知識庫可以一下由手機整理、一下由電腦整理:
 
-- 用電腦整理的,把知識庫放上 GitHub(私人 repo,目前要自己動手)之後,手機可以讀、搜尋
-- App 建的 repo 和 Wiki Agent 建的知識庫,收件方式不同,不能直接交給另一邊整理;改用另一種會另外建一個新的知識庫
-- PDF、照片這些原件不在 GitHub 上
+- **手機換到電腦**:用 `git clone` 把 App 建的 repo 抓到電腦(不要用 GitHub 網頁的「Download ZIP」:那樣沒有版本紀錄,接不回 GitHub),安裝 Wiki Agent 時選「已經有 LLM Wiki」,之後由電腦整理
+- **電腦換到手機**:把知識庫放上你自己的 GitHub 私人 repo(步驟在 [Windows](Windows-Install-Guide.zh-TW.md)／[Mac](Mac-Install-Guide.zh-TW.md) 安裝說明的〈改成手機也能整理〉),App 選「有，用我已經有的 repo」,之後由雲端排程整理
+- PDF、照片這些原件不在 GitHub 上,不會跟著走
 
 ## 知識庫長什麼樣子?
 

@@ -1090,6 +1090,61 @@ def test_one_sided_merge_never_drops_a_line_either_side_added():
     assert _merge_one_sided(base, "- 甲\n" + base, base + "- 乙\n") is None   # 兩邊都只加行:_merge_inserts 的事
 
 
+def test_both_sides_appending_a_section_to_a_page_keeps_every_line():
+    """兩邊各在頁尾加一節(都有表格):逐行去重會抽掉這邊的空行、`|---|`、剛好同字的行,表格就壞了。
+    頁面裡自己有一行 `=======` 也不可被當成衝突記號。"""
+    from wiki_feeder.ingest import _merger
+    merge = _merger("Wiki_Pages/x.md")
+    base = "# 頁\n\n內文\n"
+
+    def block(name: str) -> str:
+        return f"\n{name}\n=======\n\n| 欄 | 值 |\n|---|---|\n| {name} | 1 |\n\n- 狀態:完成\n"
+
+    out = merge(base, base + block("甲"), base + block("乙"))
+    assert out == base + block("甲") + block("乙")
+    assert merge(base, base + block("甲"), base + block("甲")) == base + block("甲")      # 兩邊加的一模一樣只留一份
+    base = "# 頁\n\n標題\n=======\n內文\n"
+    out = merge(base, base.replace("標題\n=======\n內文", "整段改寫"), base + "加一行\n")
+    assert out == "# 頁\n\n整段改寫\n加一行\n"
+
+
+def test_conflict_in_a_page_that_is_not_utf8_waits_for_a_person_instead_of_crashing(env):
+    """手動放的 Big5 頁兩邊都改了:照舊中止、等人;不可丟 UnicodeDecodeError 讓這一輪與之後每一輪都當掉、連信都不寄。"""
+    c = env["cfg"]
+    fwiki = _diverge(env, PAGE, TODO, lambda b: b.replace("甲項", "甲項先改"), lambda b: b.replace("甲項", "甲項改"))
+    other = env["tmp"] / "big5"
+    git("clone", "-q", str(env["f_remote"]), str(other), cwd=env["tmp"])
+    (other / PAGE).write_bytes("- 甲項另改\n".encode("big5"))
+    git("commit", "-q", "-am", "windows big5", cwd=other)
+    git("push", "-q", "origin", "HEAD:master", cwd=other)
+
+    r = ingest(c)
+
+    assert any("待人處理" in a for a in r.alerts), r.alerts
+    assert not (fwiki / ".git" / "rebase-merge").exists()
+
+
+def test_merged_page_is_still_listed_when_the_push_fails_afterwards(env, monkeypatch):
+    """合併完才斷網、這輪沒推成:下一輪推上去時已經沒有衝突、不會再提,所以這輪就要列。"""
+    import subprocess
+    c = env["cfg"]
+    _diverge(env, PAGE, TODO, lambda b: b.replace("照舊版數字", "照新版數字"),
+             lambda b: b.replace("- [ ] 乙項", "- [ ] 新的\n- [ ] 乙項"))
+    pushes = []
+
+    def offline_after_first(cmd, *a, **k):
+        if cmd[:2] == ["git", "push"]:
+            pushes.append(1)
+            if len(pushes) > 1:
+                return subprocess.CompletedProcess(cmd, 128, "", "fatal: Could not resolve host: github.com")
+        return run_net(cmd, *a, **k)
+
+    monkeypatch.setattr("wiki_feeder.ingest.run_net", offline_after_first)
+    monkeypatch.setattr("wiki_feeder.gitsync.wait", lambda *a: None)
+
+    assert ingest(c).merged == [f"FWIKI `{PAGE}`"]
+
+
 INDEX = ("# index\n\n## 最近異動\n\n- [甲/a](甲/a.md)\n- [甲/b](甲/b.md)\n- [甲/c](甲/c.md)\n\n"
          "## 頁面列表\n\n- [a](甲/a.md) — a\n- [b](甲/b.md) — b\n\n## 互動工具\n\n- 工具一\n")
 

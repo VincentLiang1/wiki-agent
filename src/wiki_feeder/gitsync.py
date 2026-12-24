@@ -23,7 +23,8 @@ from typing import Callable
 
 from .i18n import L
 
-OK, TRANSIENT, CONFLICT = "ok", "transient", "conflict"
+# BLOCKED:fetch 下來的遠端 commit 沒過進門檢查(remotegate.py),不 rebase、本機什麼都不動
+OK, TRANSIENT, CONFLICT, BLOCKED = "ok", "transient", "conflict", "blocked"
 PUSH_BACKOFF = (5, 15, 30)   # 暫時性失敗後第 1、2、3 次重試前各等幾秒
 
 Runner = Callable[..., subprocess.CompletedProcess]   # run("fetch", "-q", "origin", "main") → 文字輸出
@@ -83,19 +84,31 @@ def abort(repo: Path, run: Runner) -> bool:
 
 
 def rebase_onto_remote(repo: Path, branch: str, run: Runner,
-                       finish: Callable[[], bool] | None = None) -> tuple[str, str]:
+                       finish: Callable[[], bool] | None = None,
+                       gate: Callable[[str], str | None] | None = None) -> tuple[str, str]:
     """推送被拒後跟上遠端。回傳 (OK／TRANSIENT／CONFLICT, 錯誤訊息)。
 
     finish:停在衝突上時先交給它(知識庫的 index.md 最近異動自動合併);它回 True 表示 rebase 已經做完。
+    gate(遠端那一筆的雜湊):fetch 之後、rebase 之前檢查遠端的 commit(進門檢查);回傳警示全文就不 rebase、回 BLOCKED。
+    檢查與 rebase 用同一個雜湊:中間有別的 fetch 在跑,origin/<分支> 可能已經換成沒檢查過的。
     """
     if rebasing(repo):
         return TRANSIENT, L("已經有別的 rebase 在進行,不碰它")
     r = run("fetch", "-q", "origin", branch)
     if r.returncode != 0:
         return TRANSIENT, _err(r)
+    tip = f"origin/{branch}"
+    if gate is not None:
+        r = run("rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}")
+        if r.returncode != 0:
+            return TRANSIENT, _err(r)
+        tip = r.stdout.strip()
+        blocked = gate(tip)
+        if blocked:
+            return BLOCKED, blocked
     mark = _git_path(repo, MARK)
     mark.write_text("", encoding="utf-8")   # 先留記號再 rebase:做到一半被砍,下一輪認得出是自己的
-    r = run("rebase", "-q", f"origin/{branch}")
+    r = run("rebase", "-q", tip)
     if r.returncode == 0:
         clear_mark(repo)
         return OK, ""

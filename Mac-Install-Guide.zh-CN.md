@@ -137,6 +137,33 @@ Claude 会改正页面,同时把这条记进知识库的名词校正表(`memory/
 
 ⚠️ wiki-agent 自动转写录音时不会套用声纹,逐字稿里是「讲者1」「讲者2」。要名字的话,先在手机 App 或会议助手电脑版里转好、命名,再把逐字稿送进 `_WikiBox`。
 
+## (选做)改成手机也能整理:把知识库放上 GitHub
+
+会议助手 App 2.0.0 以上(即将推出)可以改由手机的云端定时任务整理同一个知识库,不用一直开着这台电脑。做法是把知识库放上你自己的 GitHub 私人 repo:
+
+1. 到 GitHub 网页建一个**空的私人 repo**(**不要**勾 README、.gitignore、授权,不然 repo 一开始就有内容,推不上去)
+2. 打开终端,到知识库文件夹(例如 `~/LLMWiki/WIKI`;用你自己的位置),依序输入(`<账号>`、`<repo>` 换成你的):
+
+   ```
+   cd ~/LLMWiki/WIKI
+   git remote set-url origin https://github.com/<账号>/<repo>.git
+   git push -u origin master
+   ```
+
+   第一次会问 GitHub 账号与密码:密码栏贴 GitHub 的令牌(personal access token),Mac 会记在钥匙串。⚠️ 要用这台电脑平常登录的账号做:背景定时任务也是用这个账号推
+3. 重跑一次安装(打开「应用程序」里的 **wiki-agent**;沿用原本的设置就好)。最后一步会用背景定时任务的方式试读、试推 GitHub,不行会说怎么办;CLAUDE.md 里「版本记录」那一节会换成接 GitHub 的写法,一分钟内程序会自己把它推上 GitHub(电脑要开着)
+4. 手机 App 选「有，用我已经有的 repo」,选刚才那个 repo
+
+- 换过去之后,这台电脑照样可以继续自动整理(每次推之前会先跟上 GitHub 上的新内容);不想让电脑整理了,照下面「移除」停掉定时任务
+- 程序原本留在 `wiki-origin.git` 的本机备份不会被删,也不必删;推送失败时什么都没变,把网址改回来(`git remote set-url origin` 接原本那个 `wiki-origin.git` 的位置)就还原
+- PDF、照片、录音这些原件在 `Raw_Sources`,不在 GitHub 上,不会跟着过去
+
+### 反过来:手机那边在整理的库,改由这台电脑整理
+
+1. 打开终端,用 `git clone https://github.com/<账号>/<repo>.git` 把 repo 下载到电脑(例如放成 `~/LLMWiki/WIKI`)。⚠️ 不要用 GitHub 网页的「Download ZIP」:那样没有版本记录,接不回 GitHub。第一次会问 GitHub 账号与密码:密码栏贴 GitHub 的令牌(personal access token),Mac 会记在钥匙串
+2. 安装 wiki-agent 时,问「你已经有 LLM Wiki 了吗」回答 y、粘贴那个文件夹里的 CLAUDE.md。分支照 GitHub 的默认分支自己读,最后一步会试推
+3. PDF、照片这些原件不在 GitHub 上,不会跟着下来;之后新的原件放在知识库旁边的原件文件夹
+
 ## 更新
 
 **平常不必自己动手**:程序一天查一次新版,最新版发布满 1 天就自己换上——下载新的 wiki-agent,确认是同一位开发者签名、经过 Apple 公证才换;等正在处理的那一轮做完才换,换完先在后台试读收件箱与知识库,读不到就自己换回原本的版本。旧版改名成「应用程序」里隐藏的 `.wiki-agent-previous.app` 留着当退路,不必理它。每次自动更新另外寄一封信(有设摘要信的话):

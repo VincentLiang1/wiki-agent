@@ -123,6 +123,33 @@ Claude fixes the page and also records the correction in the knowledge base's na
 
 ⚠️ When wiki-agent transcribes recordings automatically it does not apply voiceprints; the transcript says `講者1`, `講者2` ("Speaker 1", "Speaker 2"). If you want names, transcribe and name the speakers in the phone app or Notetaker Desktop first, then put the transcript into `_WikiBox`.
 
+## (Optional) Let your phone organize it too: put the wiki on GitHub
+
+From Notetaker app 2.0.0 (coming soon), the phone's cloud schedule can organize the same wiki, so this computer doesn't have to stay on. To do that, put the wiki in a private GitHub repo of your own:
+
+1. On the GitHub website, create an **empty private repo** (**don't** tick README, .gitignore or license; otherwise the repo starts with content and the push is rejected)
+2. Open a command window (search the Start menu for "Command Prompt"), go to the wiki folder (for example `C:\Users\<account>\LLMWiki\WIKI`; use your own location) and type, one line at a time (replace `<account>` and `<repo>` with yours):
+
+   ```
+   cd "C:\Users\<account>\LLMWiki\WIKI"
+   git remote set-url origin https://github.com/<account>/<repo>.git
+   git push -u origin master
+   ```
+
+   The first time, a GitHub sign-in window opens; after you sign in, Windows keeps it in Credential Manager. ⚠️ Do this with the account you normally log in to this computer with: the background schedule pushes as this account
+3. Run the installer again (double-click **Install.bat** in `C:\wiki-agent`; keeping your existing settings is fine). The last step tries reading from and pushing to GitHub the way the background schedule does and tells you what to do if it can't; the "Version history" section in CLAUDE.md switches to the GitHub wording, and within a minute the program pushes it to GitHub by itself (keep the computer on)
+4. In the phone app, choose "Yes, use a repo I have" and pick that repo
+
+- After the switch this computer can keep organizing automatically (before each push it first catches up with what is new on GitHub). To stop the computer organizing, remove the schedule as described under "Uninstalling" below
+- The local backup the program kept in `wiki-origin.git` is not deleted and doesn't need to be. If the push fails nothing has changed; set the address back (`git remote set-url origin` followed by the location of the original `wiki-origin.git`) to undo
+- Originals such as PDFs, photos and recordings are in `Raw_Sources`, not on GitHub, and don't move over
+
+### The other way: a wiki the phone has been organizing, now organized by this computer
+
+1. Open a command window (search the Start menu for "Command Prompt") and download the repo with `git clone https://github.com/<account>/<repo>.git` (for example into `C:\Users\<account>\LLMWiki\WIKI`). ⚠️ Don't use "Download ZIP" on the GitHub website: that has no version history and can't connect back to GitHub. The first time, a GitHub sign-in window opens; after you sign in, Windows keeps it in Credential Manager
+2. When installing wiki-agent, answer y to "Do you already have an LLM Wiki" and paste the CLAUDE.md in that folder. The branch is read from GitHub's default branch, and the last step tries a push
+3. Originals such as PDFs and photos are not on GitHub and don't come down with it; new originals go in the originals folder next to the wiki
+
 ## Updating
 
 **Normally you don't need to do anything**: once a day the program checks for a new version and installs the newest version once it has been out for a day — it waits for the round being processed to finish, then test-reads your inbox and knowledge base, and if they can't be read it rolls back to the previous version by itself. Each auto-update sends a separate email (if you set up the summary email):

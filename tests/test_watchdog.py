@@ -1724,7 +1724,8 @@ def test_ipv4_down_but_ipv6_up_mails_once_per_episode(env):
     """2026-10-27:Mac 接 iPad 熱點,IPv6 通、IPv4 不通;GitHub 只有 IPv4,取件、攝入整早卡著,看起來卻像有網路。
     使用者:「像這種 IPv4 不通但 IPv6 卻通,請給我 email 通知,要介入處理」。連續 5 分鐘才寄,同一次只寄一封。"""
     c = env["cfg"]
-    calls, fam, t = Calls(), [(False, True)], [time.time()]
+    noon = datetime.now().replace(hour=12, minute=0).timestamp()     # 同一件事一天一封:用現在的時間,快午夜時跑會跨日多一封
+    calls, fam, t = Calls(), [(False, True)], [noon]
     deps = _ipv4_deps(c, calls, fam, t)
     for i in range(5):
         _net_down(c, t[0])

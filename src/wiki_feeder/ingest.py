@@ -342,6 +342,36 @@ SUMMARY_FIX_BACKFILL = N_("要 revert 或搬到個人庫")
 SUMMARY_FIX_SINGLE = N_("要 revert 或改成什麼")
 
 
+IDENTITY = (("user.name", "wiki-feeder"), ("user.email", "wiki-feeder@localhost"))
+
+
+def _own_identity(repo: Path) -> None:
+    """已經是 git 庫的(朋友自己 clone 的 GitHub 庫,手機換電腦):這個庫自己沒設身分就設成 wiki-feeder,跟程式 init 的一樣。
+    2026-12-24 用真的 GitHub 實測:不設的話攝入的 commit 用電腦的全域身分(真名與信箱推上 GitHub);
+    Windows 上安裝程式剛裝的 Git 連全域身分都沒有,commit 直接失敗。庫自己設過的不動;
+    core.autocrlf 不動:clone 時已經照它轉過行尾,事後改掉整個工作區都會變成「有修改」。"""
+    for k, v in IDENTITY:
+        r = subprocess.run(["git", "config", "--local", "--get", k], cwd=repo, capture_output=True, text=True)
+        if r.returncode != 0:
+            subprocess.run(["git", "config", "--local", k, v], cwd=repo, capture_output=True, text=True)
+
+
+# 開著看就會一直變的系統檔:接 GitHub 的庫每輪存快照,不排除的話每分鐘推一筆,第二台電腦的進門檢查又不收這些路徑。
+# 只列這幾個檔、不整個略過 .obsidian/:裡面的外掛是程式,攝入寫進去要看得到
+LOCAL_NOISE = (".DS_Store", "Thumbs.db", ".obsidian/workspace.json", ".obsidian/workspace-mobile.json")
+
+
+def _ignore_noise(rc: RepoConfig) -> None:
+    """LOCAL_NOISE 寫進這個庫自己的 .git/info/exclude(不動使用者的 .gitignore)。"""
+    p = rc.repo_dir / git(rc.repo_dir, "rev-parse", "--git-path", "info/exclude")
+    text = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
+    missing = [x for x in LOCAL_NOISE if x not in text.splitlines()]
+    if missing:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8", newline="\n") as f:
+            f.write(("" if not text or text.endswith("\n") else "\n") + "\n".join(missing) + "\n")
+
+
 def ensure_managed_repo(cfg: Config, rc: RepoConfig) -> None:
     """程式代管 git 的庫第一次用:git init、遠端設成執行狀態目錄裡的本機 bare repo、現有內容 commit 成第一筆。
 
@@ -363,17 +393,20 @@ def ensure_managed_repo(cfg: Config, rc: RepoConfig) -> None:
     gitdir = cfg.outside_git_dir if rc.git_outside else None
     if gitdir is None:
         if dot.exists():
+            _own_identity(repo)
             return
     elif dot.is_dir() and not dot.is_symlink():
         if gitdir.exists():
             raise IngestEnvError(L("{repo} 裡有 .git 資料夾,{gitdir} 也已經有內容:要人決定留哪一份",
                                    repo=repo, gitdir=gitdir))
         g("init", "-q", f"--separate-git-dir={gitdir}")
+        _own_identity(repo)
         log.info(L("%s:git 的資料搬到 %s(知識庫在同步資料夾裡)"), repo.name, gitdir)
         return
     elif dot.exists() or dot.is_symlink():
         if git_pointer(repo) != gitdir.resolve():
             raise IngestEnvError(L(POINTER_WRONG, repo=repo.name, gitdir=gitdir))
+        _own_identity(repo)     # 以前的版本搬出去的庫沒設
         return
     elif (gitdir / "HEAD").is_file():
         dot.write_text(f"gitdir: {gitdir.as_posix()}\n", encoding="utf-8")
@@ -391,8 +424,7 @@ def ensure_managed_repo(cfg: Config, rc: RepoConfig) -> None:
     g("init", "--bare", "-q", "-b", rc.branch, str(origin), cwd=origin)
     g("init", "-q", "-b", rc.branch, *([f"--separate-git-dir={gitdir}"] if gitdir else []))
     # 朋友的電腦多半沒設 git 身分;autocrlf 關掉:Git for Windows 預設會轉換行尾,大量刪減的行數比對會失準
-    for k, v in (("user.name", "wiki-feeder"), ("user.email", "wiki-feeder@localhost"),
-                 ("core.autocrlf", "false"), ("core.quotePath", "false")):
+    for k, v in (*IDENTITY, ("core.autocrlf", "false"), ("core.quotePath", "false")):
         g("config", k, v)
     g("remote", "add", "origin", str(origin))
     g("add", "-A")
@@ -454,24 +486,115 @@ def _schema(groups: list[str], backfill: bool, managed: bool, personal_groups: l
     return schema
 
 
-def ensure_clean_and_current(cfg: Config, rc: RepoConfig) -> None:
+def ensure_clean_and_current(cfg: Config, rc: RepoConfig, merged: list[str]) -> None:
+    """攝入前:庫乾淨、跟上遠端。推手動修改快照時自動合併過的內容頁記進 merged(摘要要列)。"""
+    from . import remotegate
+    shared = _shared_remote(cfg, rc)
+    if shared:
+        try:
+            _ignore_noise(rc)
+        except OSError as e:
+            log.warning(L("%s:系統檔的略過清單寫不進去:%s"), rc.repo_dir.name, e)
+        _vet(cfg, rc)
+        if not git(rc.repo_dir, "status", "--porcelain"):
+            # 現在就記:放行紀錄每個庫只有一筆,等合併完才記的話,接著放行遠端那筆會蓋掉本機這筆,兩筆永遠輪流擋
+            # (2026-12-25 資安複查重現)。有沒 commit 的修改就不記:磁碟上刪掉的檔還在 HEAD 裡
+            remotegate.mark_vetted(cfg, rc)
     if rc.managed and git(rc.repo_dir, "status", "--porcelain"):
         # 朋友用桌面版手動改的:另存一筆快照,不捲進攝入的 commit,也不因「庫不乾淨」每輪略過。人自己的修改,
         # 直接記成已驗證(攝入中斷留下的沒 commit 修改走不到這裡:那種已經 STOP 了)
         git(rc.repo_dir, "add", "-A")
         git(rc.repo_dir, "commit", "-q", "-m", L(SNAPSHOT_MESSAGE))
         mark_verified(cfg, rc)
+        remotegate.mark_vetted(cfg, rc)      # 使用者在這台改的,不是遠端來的
         log.info(L("%s:攝入前先把手動修改存成一筆快照"), rc.repo_dir.name)
+        if shared:
+            # 接 GitHub 的庫遠端也會前進(雲端排程):快照留在本機的話下面的 --ff-only 每輪都失敗、永遠不攝入
+            # (2026-12-24 隔離實測)。照補推那條推上去:被拒就過進門檢查、rebase 再推
+            try:
+                push(cfg, rc, merged)
+            except IngestError as e:
+                raise IngestEnvError(str(e)) from e
     if git(rc.repo_dir, "status", "--porcelain"):
         raise IngestEnvError(L("{repo} 有沒 commit 的修改,為免捲進自動攝入的 commit,這輪不攝入", repo=rc.repo_dir.name))
     try:
         # 不用 pull:它照 FETCH_HEAD 合併,同時有別的 fetch 在跑就失敗(gitsync 開頭的 2026-10-28 實例)
         git(rc.repo_dir, "fetch", "-q", "origin", rc.branch)
-        git(rc.repo_dir, "merge", "--ff-only", "-q", f"origin/{rc.branch}")
+        tip = git(rc.repo_dir, "rev-parse", "--verify", f"refs/remotes/origin/{rc.branch}")
+        blocked = _gate(cfg, rc, tip)
+        if blocked:
+            raise IngestEnvError(blocked)
+        git(rc.repo_dir, "merge", "--ff-only", "-q", tip)     # 檢查過的那一筆,不重新解析 origin/<分支>
+        if shared:
+            _vet(cfg, rc)      # 快照推送時的 rebase 重放過本機的 commit,樹可能跟檢查過的遠端不同
+        if rc.managed:
+            # 只用本機遠端的也記:之後把庫放上 GitHub,使用者自己原有的檔不會被當成遠端來的
+            remotegate.mark_vetted(cfg, rc)
     except IngestEnvError:
         raise
     except IngestError as e:
         raise IngestEnvError(str(e)) from e
+    except remotegate.GateError as e:
+        raise IngestEnvError(str(e)) from e
+
+
+def _vet(cfg: Config, rc: RepoConfig) -> None:
+    """本機 HEAD 沒看過、又有會被當成設定執行的檔 → 這輪不攝入(remotegate.vet_head)。"""
+    from . import remotegate
+    try:
+        bad = remotegate.vet_head(cfg, rc)
+    except remotegate.GateError as e:
+        bad = L("{repo} 進門檢查沒跑成,這輪不合併遠端:{e}", repo=rc.repo_dir.name, e=e)
+    if bad:
+        raise IngestEnvError(bad)
+
+
+def _gate(cfg: Config, rc: RepoConfig, tip: str) -> str | None:
+    """進門檢查(remotegate.py):代管 git 的庫,遠端不是程式自己的本機 bare repo(接了 GitHub)、或設了 remote_gate
+    時跑;fetch 之後、合併或 rebase 之前呼叫。使用者本人的雙庫(不是代管)與只用本機遠端的朋友庫照舊。"""
+    if not _shared_remote(cfg, rc):
+        return None
+    from . import remotegate
+    try:
+        return remotegate.check(cfg, rc, "HEAD", tip,
+                                lambda b, t: diff_lines(rc, b, t, remotegate.SHRINK_SKIP)[2])
+    except (remotegate.GateError, IngestError) as e:
+        return L("{repo} 進門檢查沒跑成,這輪不合併遠端:{e}", repo=rc.repo_dir.name, e=e)
+
+
+def accept_remote(cfg: Config, sha: str) -> tuple[bool, list[str]]:
+    """accept-remote:進門檢查擋下的,人看過後指名放行。條件跟進門檢查同一個(_shared_remote):
+    接 GitHub 時自動打開的也放行得了(2026-12-24 以前只看 remote_gate,接 GitHub 的庫放行不了)。
+    回傳 (有沒有放行, 要印的行)。"""
+    from . import remotegate
+    done, errors = [], []
+    for rc in cfg.repos:
+        if not _shared_remote(cfg, rc):
+            continue
+        try:
+            full = remotegate.accept(cfg, rc, sha)
+            done.append(L("{repo}:放行 {sha}", repo=rc.repo_dir.name, sha=full[:remotegate.SHORT]))
+        except remotegate.GateError as e:
+            errors.append(str(e))
+    return bool(done), done or errors or [L("沒有接 GitHub 的知識庫,不用放行")]
+
+
+def _shared_remote(cfg: Config, rc: RepoConfig) -> bool:
+    """代管的庫接了別人也會推的遠端(GitHub;或 remote_gate 強制當成這樣):要進門檢查、快照要先推。"""
+    return rc.managed and (cfg.remote_gate or _external_origin(cfg, rc))
+
+
+def _external_origin(cfg: Config, rc: RepoConfig) -> bool:
+    """origin 不是 ensure_managed_repo 建的本機 bare repo:朋友自己 clone 了 GitHub 上的庫、照「已經有」接上的。
+    查不出來(沒有 origin、git 出錯)當成外面的——寧可多檢查。"""
+    r = subprocess.run(["git", "remote", "get-url", "origin"], cwd=rc.repo_dir, capture_output=True, text=True)
+    if r.returncode != 0:
+        return True
+    url = r.stdout.strip()
+    try:
+        return Path(url).resolve() != cfg.local_origin.resolve()
+    except (OSError, ValueError):
+        return True
 
 
 def _net_git(rc: RepoConfig):
@@ -480,24 +603,28 @@ def _net_git(rc: RepoConfig):
     return lambda *a: run_net(["git", *a], NET_TIMEOUT, cwd=rc.repo_dir, text=True, env=env)
 
 
-def push(cfg: Config, rc: RepoConfig) -> list[str]:
+def push(cfg: Config, rc: RepoConfig, merged: list[str]) -> None:
     """絕不 --force:被拒就 fetch + rebase origin/<branch> 再推。只在本機的 commit 全都驗證過時呼叫。
-    回傳 rebase 時自動合併過的內容頁(給摘要列出來,_finish_rebase_on_recent)。
+    rebase 時自動合併過的內容頁記進 merged(給摘要列出來,_finish_rebase_on_recent);合併完才斷網、最後沒推成的也留著。
 
     暫時性失敗(斷網、鎖檔、rebase 還沒開始就失敗)等一下重試,次數用完只是「下一輪再推」;
     停在 rebase 中、index.md 最近異動也接不住的才是真正的衝突,中止 rebase、等人(gitsync)。"""
     err = ""
-    merged: list[str] = []
     for i in range(cfg.push_retries):
         if i:
             heartbeat(cfg.ingest_lock_path)
         p = run_net(["git", "push", "-q", "origin", f"HEAD:{rc.branch}"], NET_TIMEOUT,
                     cwd=rc.repo_dir, text=True)
         if p.returncode == 0:
-            return merged
+            return
         err = (p.stderr or "").strip()
         state, why = gitsync.rebase_onto_remote(rc.repo_dir, rc.branch, _net_git(rc),
-                                                lambda: _finish_rebase_on_recent(rc, merged))
+                                                lambda: _finish_rebase_on_recent(rc, merged),
+                                                lambda tip: _gate(cfg, rc, tip))
+        if state == gitsync.BLOCKED:
+            # 遠端有不准進來的修改:rebase 會把它帶進工作目錄,同一輪下一筆攝入就讀到。commit 留在本機,
+            # 下一輪開頭的跟上遠端照樣擋、整輪不攝入,直到人 accept-remote
+            raise IngestError(why)
         if state == gitsync.CONFLICT:
             raise IngestError(L("{repo} rebase 失敗,commit 留在本機待人處理:{err}", repo=rc.repo_dir.name,
                                 err=why))
@@ -595,14 +722,17 @@ def _inserts(base: list[str], other: list[str]) -> dict[int, list[str]] | None:
 _LINK = re.compile(r"\]\(([^)]+)\)")
 
 
-def _merge_inserts(base: str, upstream: str, mine: str) -> str | None:
-    """一段衝突裡兩邊都只插入新行(頁面列表同一處各加了一頁):遠端的在前、這邊的接在後(去重)。
-    改到、刪到既有任何一行,或兩邊各加了指向同一頁的不同行(同一頁兩種摘要)→ None。"""
-    def lines(t: str) -> list[str]:
-        return [x if x.endswith("\n") else x + "\n" for x in t.splitlines(keepends=True)]
+def _lines(t: str) -> list[str]:
+    """切成行,最後一行沒有換行就補上(合併時才不會跟下一行黏在一起)。"""
+    return [x if x.endswith("\n") else x + "\n" for x in t.splitlines(keepends=True)]
 
-    b = lines(base)
-    u_add, m_add = _inserts(b, lines(upstream)), _inserts(b, lines(mine))
+
+def _merge_inserts(base: str, upstream: str, mine: str, whole: bool = False) -> str | None:
+    """一段衝突裡兩邊都只插入新行(頁面列表同一處各加了一頁):遠端的在前、這邊的接在後(去重)。
+    改到、刪到既有任何一行,或兩邊各加了指向同一頁的不同行(同一頁兩種摘要)→ None。
+    whole(內容頁):這邊的整段照留,只有整段一字不差才算重複——逐行去重會抽掉空行、表格的 `|---|`、剛好同字的行。"""
+    b = _lines(base)
+    u_add, m_add = _inserts(b, _lines(upstream)), _inserts(b, _lines(mine))
     if u_add is None or m_add is None:
         return None
     u_new = {x for v in u_add.values() for x in v}
@@ -612,7 +742,8 @@ def _merge_inserts(base: str, upstream: str, mine: str) -> str | None:
         return None
     out: list[str] = []
     for i in range(len(b) + 1):
-        out += u_add.get(i, []) + [x for x in m_add.get(i, []) if x not in u_new]
+        ups, own = u_add.get(i, []), m_add.get(i, [])
+        out += ups + ([] if own == ups else own) if whole else ups + [x for x in own if x not in u_new]
         out += b[i:i + 1]
     return "".join(out)
 
@@ -629,10 +760,7 @@ def _merge_one_sided(base: str, upstream: str, mine: str) -> str | None:
     """一段衝突裡只有一邊改了 base,另一邊只在段首、段尾加了新行:改的那邊整段照收,加的行放回原處。
     2026-12-24 實例:人在 FWIKI 改寫了一條待辦,攝入同時在它上面加了一條新的,兩邊都要留。
     兩邊都改到 base,或插在對方改寫的行中間 → None(照舊等人)。"""
-    def lines(t: str) -> list[str]:
-        return [x if x.endswith("\n") else x + "\n" for x in t.splitlines(keepends=True)]
-
-    b, u, m = lines(base), lines(upstream), lines(mine)
+    b, u, m = _lines(base), _lines(upstream), _lines(mine)
     m_ends, u_ends = _ends(b, m), _ends(b, u)
     if m_ends is not None and u_ends is None:
         out = m_ends[0] + u + m_ends[1]
@@ -645,14 +773,15 @@ def _merge_one_sided(base: str, upstream: str, mine: str) -> str | None:
     return "".join(out)
 
 
-def _merge_chunk(base: str, upstream: str, mine: str) -> str | None:
-    return _merge_inserts(base, upstream, mine) or _merge_one_sided(base, upstream, mine)
+def _merge_chunk(base: str, upstream: str, mine: str, whole: bool = False) -> str | None:
+    return _merge_inserts(base, upstream, mine, whole) or _merge_one_sided(base, upstream, mine)
 
 
-_CONFLICT = ("<<<<<<< upstream\n", "||||||| base\n", "=======\n", ">>>>>>> mine\n")
+_MARK_LEN = 40     # 衝突記號拉長:內容頁裡自己有一行 `=======`(標題底線)不會被當成記號
+_CONFLICT = tuple(c * _MARK_LEN + name + "\n" for c, name in (("<", " upstream"), ("|", " base"), ("=", ""), (">", " mine")))
 
 
-def _merge_rest(base: str, upstream: str, mine: str) -> str | None:
+def _merge_rest(base: str, upstream: str, mine: str, whole: bool = False) -> str | None:
     """git merge-file 三方合併,撞在同一處的每一段都要接得住才接手:兩邊只插入新行(_merge_inserts),
     或只有一邊改、另一邊只在段首段尾加行(_merge_one_sided)。index.md 最近異動以外的部分與內容頁都用它。"""
     with tempfile.TemporaryDirectory() as d:
@@ -661,7 +790,7 @@ def _merge_rest(base: str, upstream: str, mine: str) -> str | None:
             p = Path(d) / name
             p.write_text(text, encoding="utf-8", newline="\n")
             paths.append(str(p))
-        r = subprocess.run(["git", "merge-file", "-p", "-q", "--diff3", "-L", "upstream", "-L", "base", "-L", "mine",
+        r = subprocess.run(["git", "merge-file", "-p", "-q", "--diff3", f"--marker-size={_MARK_LEN}", "-L", "upstream", "-L", "base", "-L", "mine",
                             paths[1], paths[0], paths[2]], capture_output=True, text=True, encoding="utf-8")
     if r.returncode < 0 or r.returncode > 127:
         return None
@@ -675,7 +804,7 @@ def _merge_rest(base: str, upstream: str, mine: str) -> str | None:
         elif k in (1, 2) and chunk is not None and part == k - 1:
             part = k
         elif k == 3 and chunk is not None and part == 2:
-            merged = _merge_chunk("".join(chunk[1]), "".join(chunk[0]), "".join(chunk[2]))
+            merged = _merge_chunk("".join(chunk[1]), "".join(chunk[0]), "".join(chunk[2]), whole)
             if merged is None:
                 return None
             out.append(merged)
@@ -696,7 +825,8 @@ def merge_recent(base: str, upstream: str, mine: str) -> str | None:
     if len(parts) != len(split):
         return None
     (_, b_list, _), (_, u_list, _), (_, m_list, _) = parts
-    merged_rest = _merge_rest(*(head + _RECENT_MARK + tail for head, _, tail in parts))
+    rest = [head + _RECENT_MARK + tail for head, _, tail in parts]
+    merged_rest = _merge_rest(rest[0], rest[1], rest[2])
     if merged_rest is None or merged_rest.count(_RECENT_MARK) != 1:
         return None
     top = _pushed(m_list, b_list)
@@ -710,10 +840,7 @@ APPEND_ONLY = "memory/asr-name-corrections.md"
 def merge_appended(base: str, upstream: str, mine: str) -> str | None:
     """只在檔尾加行的檔三方合併:兩邊都是「base 原封不動 + 後面加幾行」才接手,遠端的在前、這邊多的接在後
     (去重)。動到 base 任何一行 → None。"""
-    def lines(t: str) -> list[str]:
-        return [x if x.endswith("\n") else x + "\n" for x in t.splitlines(keepends=True)]
-
-    b, u, m = lines(base), lines(upstream), lines(mine)
+    b, u, m = _lines(base), _lines(upstream), _lines(mine)
     if u[:len(b)] != b or m[:len(b)] != b:
         return None
     return "".join(u + [x for x in m[len(b):] if x not in u[len(b):]])
@@ -727,7 +854,7 @@ def _merger(f: str):
     if f in MERGERS:
         return MERGERS[f]
     if f.startswith(PAGES) and f.endswith(".md"):
-        return _merge_rest
+        return lambda base, upstream, mine: _merge_rest(base, upstream, mine, whole=True)
     return None
 
 
@@ -757,7 +884,10 @@ def _finish_rebase_on_recent(rc: RepoConfig, merged: list[str] | None = None) ->
         if not conflicted or any(_merger(f) is None for f in conflicted):
             return False
         for f in conflicted:
-            blobs = [g("show", f":{n}:{f}") for n in (1, 2, 3)]
+            try:
+                blobs = [g("show", f":{n}:{f}") for n in (1, 2, 3)]
+            except UnicodeDecodeError:
+                return False       # 不是 UTF-8 的頁(手動放的 Big5):照舊等人,不可讓整輪(與之後每一輪)當掉
             if any(b.returncode != 0 for b in blobs):
                 return False
             # rebase 時 :2: 是遠端(加上已經重放好的),:3: 是正在重放的這一筆
@@ -809,7 +939,8 @@ def unverified_commits(cfg: Config, rc: RepoConfig) -> list[str]:
     return git(rc.repo_dir, "log", "--format=%h %s", "HEAD", "--not", f"origin/{rc.branch}", mark).splitlines()
 
 
-def diff_lines(rc: RepoConfig, before: str) -> tuple[int, int, list[str]]:
+def diff_lines(rc: RepoConfig, before: str, after: str = "HEAD",
+               skip: tuple[str, ...] = ()) -> tuple[int, int, list[str]]:
     """攝入前 HEAD 到現在:(增加行數, 刪除行數, 大量刪減的檔)。二進位檔不算行數。
 
     大量刪減:淨刪 ≥ SHRINK_MIN_LINES 行且 ≥ 原檔的 SHRINK_MIN_RATIO;整個刪掉或清成空檔(不論大小——攝入的
@@ -820,7 +951,7 @@ def diff_lines(rc: RepoConfig, before: str) -> tuple[int, int, list[str]]:
     git 就把頁面當二進位、不給行數,刪多少都看不出來;正常改頁也會被誤判成「二進位檔被改寫」。
     頁面夾一個 NUL 字元也會變成二進位——那由「二進位檔被改寫」接住。"""
     # -z:中文檔名不轉八進位跳脫;--no-renames:改名拆成一刪一增,舊檔整個不見才看得到,也不會有兩個路徑的紀錄
-    span = ("-z", "--no-renames", before, "HEAD")
+    span = ("-z", "--no-renames", before, after)
     attrs = f"--attr-source={before}"
     toks = git(rc.repo_dir, attrs, "diff", "--name-status", *span).split("\0")
     status = dict(zip(toks[1::2], toks[0::2]))   # 路徑 → A／M／D／T(-z:狀態在前、路徑在後,各以 NUL 結尾)
@@ -832,6 +963,8 @@ def diff_lines(rc: RepoConfig, before: str) -> tuple[int, int, list[str]]:
         if len(parts) != 3:
             continue
         path, st = parts[2], status.get(parts[2], "")
+        if path.startswith(skip):   # 進門檢查:雲端排程本來就會清掉 _inbox/(remotegate.SHRINK_SKIP)
+            continue
         if not (parts[0].isdigit() and parts[1].isdigit()):   # 二進位檔(行數欄是 `-`)
             if st == "D":
                 shrank.append(L("{path}(二進位檔,整個刪掉)", path=path))
@@ -843,7 +976,7 @@ def diff_lines(rc: RepoConfig, before: str) -> tuple[int, int, list[str]]:
         deleted += d
         if st == "D":   # 刪掉的行數就是原檔行數
             shrank.append(L("{path}(原 {n} 行,整個刪掉)", path=path, n=d))
-        elif a == 0 and d and _blob_lines(rc, f"HEAD:{path}") == 0:
+        elif a == 0 and d and _blob_lines(rc, f"{after}:{path}") == 0:
             shrank.append(L("{path}(原 {n} 行,清成空檔)", path=path, n=d))
         elif d - a >= SHRINK_MIN_LINES:
             orig = _blob_lines(rc, f"{before}:{path}")
@@ -915,9 +1048,18 @@ def ingest(cfg: Config) -> IngestReport:
                     try:
                         if git(rc.repo_dir, "rev-list", "--count", f"origin/{rc.branch}..HEAD") != "0":
                             heartbeat(cfg.ingest_lock_path)   # 推送被拒會重試,一個庫最久要半小時
-                            report.merged += push(cfg, rc)
+                            push(cfg, rc, report.merged)
                     except IngestError as e:
                         report.alerts.append(str(e))
+                for rc in cfg.repos:
+                    if _shared_remote(cfg, rc) and git(rc.repo_dir, "status", "--porcelain"):
+                        # 接 GitHub 的庫:手動改的(含重跑安裝換掉的 CLAUDE.md 那一節)沒東西攝入也存快照推上去,
+                        # 雲端排程讀的是 GitHub 那份(2026-12-24 用真的 GitHub 實測電腦換手機:不這樣的話要等下一筆攝入,
+                        # 雲端排程讀到的還是「不要自己執行 git」那個沒限定範圍的舊版)。失敗只記 log:有東西要攝入時同一步會報
+                        try:
+                            ensure_clean_and_current(cfg, rc, report.merged)
+                        except IngestError as e:
+                            log.warning(L("%s:手動修改快照沒推成,下一輪再試:%s"), rc.repo_dir.name, e)
                 # 捷徑寫的 X.json 排最後:主檔攝入時要從 _待處理/ 讀它寫進提示
                 cands = sorted(ledger.ingest_candidates(cfg.ingest_max_attempts), key=lambda c: c[2] == "sidecar")
             if any(kind not in ("ours", "sidecar") for _, _, kind in cands):
@@ -925,7 +1067,7 @@ def ingest(cfg: Config) -> IngestReport:
                 # 都會變成「已停止重試」,原因排除後也不會自己恢復
                 try:
                     for rc in cfg.repos:
-                        ensure_clean_and_current(cfg, rc)
+                        ensure_clean_and_current(cfg, rc, report.merged)
                 except IngestError as e:
                     report.alerts.append(L("這輪不攝入,待攝入的都不算失敗:{e}", e=e))
                     cands = []
@@ -1577,7 +1719,7 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
                 report: IngestReport) -> Outcome:
     target = cfg.repo(cfg.target_repo)
     for rc in cfg.repos:
-        ensure_clean_and_current(cfg, rc)
+        ensure_clean_and_current(cfg, rc, report.merged)
     before = {rc.key: git(rc.repo_dir, "rev-parse", "HEAD") for rc in cfg.repos}
     ledger.refresh_raw_index((target.raw_root,), cfg.raw_skip_dirs)
     paths_before = ledger.raw_paths_under(target.raw_root)
@@ -1763,12 +1905,14 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
         notes.append(L("攝入途中出現停止檔:commit 留在本機,resume 後才推上 GitHub"))
     for rc in cfg.repos:
         if not held and any(c["repo"] == rc.repo_dir.name for c in commits):
+            pages: list[str] = []
             try:
-                notes += [L("推送前跟遠端自動合併:{page}(兩邊的內容都留,看一下就好)", page=m) for m in push(cfg, rc)]
+                push(cfg, rc, pages)
             except IngestError as e:
                 # commit 已在本機:這筆算完成(重跑會重複攝入),下一輪開頭補推
                 report.alerts.append(str(e))
                 notes.append(L("尚未推上 GitHub:{e}", e=e))
+            notes += [L("推送前跟遠端自動合併:{page}(兩邊的內容都留,看一下就好)", page=m) for m in pages]
     notes += _page_check_notes(target, before[target.key])
 
     conv = side.get("轉寫", {})

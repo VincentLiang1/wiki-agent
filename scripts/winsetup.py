@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tempfile
 import tomllib
 from datetime import date
@@ -29,7 +30,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
 from wiki_feeder import doc2md, i18n, scribecore, syncdirs, wikitemplate  # noqa: E402
-from wiki_feeder.config import (CONFIG_FILE, DISCARD, INTAKE, LEGACY, LEGACY_PENDING, PENDING,  # noqa: E402
+from wiki_feeder.config import (CONFIG_FILE, DISCARD, INTAKE, LEGACY, LEGACY_PENDING, LOCAL_ORIGIN_NAME, PENDING,  # noqa: E402
                                 SYSTEM_DIRS, Config, ConfigError, custom_dir_ok, folder_names, paths_overlap, scribe_root_for,
                                 state_dir_for)
 from wiki_feeder.i18n import L, N_  # noqa: E402
@@ -52,6 +53,37 @@ def toml_text(s: str) -> str:
     return json.dumps(s, ensure_ascii=False)
 
 
+def wiki_branch(wiki: Path) -> str | None:
+    """已經是 git 庫的知識庫(朋友自己 clone 的 GitHub 庫,手機⇄電腦互換)用哪條分支:遠端的預設分支(clone 時記下的
+    origin/HEAD),沒有就用目前那條。不是 git 庫 → None(程式第一次攝入時自己 init,照預設 master)。
+    不寫的話預設 master,接 App 建的 main 庫每輪都「查不出本機哪些 commit 驗證過」、不攝入(2026-12-24 隔離實測)。"""
+    if not (wiki / ".git").exists():
+        return None
+
+    def g(*a: str) -> str:
+        r = subprocess.run(["git", "-C", str(wiki), *a], capture_output=True, text=True)
+        return r.stdout.strip() if r.returncode == 0 else ""
+
+    ref = g("symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    cur = ref[len("origin/"):] if ref.startswith("origin/") else g("rev-parse", "--abbrev-ref", "HEAD")
+    # - 開頭的分支名會被 git 當成選項
+    return cur if cur and cur != "HEAD" and not cur.startswith("-") else None
+
+
+def shared_branch(wiki: Path) -> str | None:
+    """知識庫已經是 git 庫、origin 不是程式代管時建的本機備份(執行狀態目錄的 wiki-origin.git)→ 分支名;否則 None。
+    跟進門檢查(ingest._external_origin)同一個判斷:不看網址長相,本機路徑的遠端(隔離實測用的 bare repo、
+    網路磁碟上的共用 repo)也算外面的(2026-12-24 隔離實測:只認網址時 CLAUDE.md 寫成本機版、進門檢查卻打開)。"""
+    branch = wiki_branch(wiki)
+    if not branch:
+        return None
+    r = subprocess.run(["git", "-C", str(wiki), "remote", "get-url", "origin"], capture_output=True, text=True)
+    url = r.stdout.strip() if r.returncode == 0 else ""
+    if not url or url.rstrip("/\\").replace("\\", "/").endswith("/" + LOCAL_ORIGIN_NAME):
+        return None
+    return branch
+
+
 def render_config(a: dict) -> str:
     """問答結果 → config.toml 的內容。鍵與 Config.from_file 認得的一致,沒填的選填鍵不寫。
     第一行是註解(macsetup 換成 Mac 的那一行);[general] language 放最前面,沒給就用現在的介面語言。"""
@@ -68,6 +100,9 @@ def render_config(a: dict) -> str:
               f"label = {toml_text(a.get('label') or L('知識庫'))}",
               f"pending = {toml_text(names[PENDING])}", f"discard = {toml_text(names[DISCARD])}",
               f"intake = {toml_text(names[INTAKE])}"]
+    branch = wiki_branch(Path(a["wiki"]))
+    if branch:
+        lines.append(f"branch = {toml_text(branch)}")
     if a.get("git_outside_reason"):
         # 知識庫在同步資料夾裡、朋友堅持照用(§5.15):git 的資料放執行狀態目錄;原因留著,之後才知道為什麼這樣設
         lines += ["git_outside = true", f"git_outside_reason = {toml_text(a['git_outside_reason'])}"]
@@ -490,7 +525,36 @@ def ask_scribe_sync(a: dict) -> str:
 # 講義沒有 git 的部分:朋友的庫由 wiki-feeder 代管 git(spec §5.13),這一節由程式固定補在 CLAUDE.md 最後,
 # 不交給 claude 寫——它自己 commit 一筆,下一輪攝入就因「本機有沒驗證過的 commit」STOP(§5.6)
 GIT_HEADING = N_("## 版本紀錄(wiki-feeder 代管 git)")
-GIT_BODY = N_("""這個資料夾的版本紀錄由 wiki-feeder 用 git 代管:第一次自動攝入時它會 `git init`,每一筆攝入一個 commit,
+# 2026-12-24 起成對記號、帶版本(手機⇄電腦互換,跟 scribe2md-ios 約定):同一份 CLAUDE.md 也會被會議助手 App 的雲端排程讀,
+# App 那段是 <!-- notetaker-inbox v2 --> … <!-- /notetaker-inbox -->。各自只動自己那段;沒改過才換新版,改過的先給人看
+GIT_VERSION = 1
+GIT_MARK = "<!-- wiki-agent:git v{v} -->"
+GIT_END = "<!-- /wiki-agent:git -->"
+GIT_SCOPE = N_("**這一節只適用裝了 Wiki Agent(wiki-feeder)的電腦**:它自動攝入時,以及使用者在這台電腦上直接叫你整理、查詢時。"
+               "雲端排程(會議助手 App 收 `_inbox/` 的那一段)不適用這一節,照 App 那一段 commit 與推送。")
+# 還沒有 git 的庫:程式第一次攝入時 git init、遠端是執行狀態目錄裡的本機備份
+GIT_BODY_LOCAL = N_("""這台電腦上的版本紀錄由 wiki-feeder 用 git 代管:第一次自動攝入時它會 `git init`,每一筆攝入一個 commit,
+另外在它的執行狀態目錄留一份備份。收件匣的檔,wiki-feeder 會自動轉寫、放進原件資料夾的 `{pending}`、照本檔攝入。
+
+- **不要自己執行 git**(init、add、commit、push、reset、checkout、stash 都不要),也不要動 `.git/`:
+  wiki-feeder 只接受它自己驗證過的 commit,多出一筆別人的 commit,自動攝入會整個停下來等人處理
+- 手動改的頁直接存檔就好,不必 commit:下一次自動攝入前,wiki-feeder 會先把它們存成一筆「手動修改快照」
+- 自動攝入的 commit message 格式:`攝入:<原件檔名>——一句摘要`,body 列這次新增、擴充了哪些頁
+- 要看某一頁的歷史、或要還原到之前的版本:告訴使用者,請他找幫他安裝 wiki-feeder 的人處理,不要自己動 git
+""")
+# 已經是 git 庫、遠端在外面(朋友自己 clone 的 GitHub 庫):不會 init、沒有本機備份,推到遠端
+GIT_BODY_SHARED = N_("""這個資料夾已經是 git 庫,遠端在 GitHub 之類的地方。在這台電腦上由 wiki-feeder 代管:每一筆攝入一個 commit、
+推到遠端的 `{branch}`,推之前先跟上遠端(雲端排程或別台電腦也可能在推)。收件匣的檔,wiki-feeder 會自動轉寫、
+放進原件資料夾的 `{pending}`、照本檔攝入。
+
+- 在這台電腦上**不要自己執行 git**(add、commit、push、pull、reset、checkout、stash 都不要),也不要動 `.git/`:
+  wiki-feeder 只接受它自己驗證過的 commit,這台電腦上多出一筆別人的 commit,自動攝入會整個停下來等人處理
+- 手動改的頁直接存檔就好,不必 commit:下一次自動攝入前,wiki-feeder 會先把它們存成一筆「手動修改快照」、推上去
+- 自動攝入的 commit message 格式:`攝入:<原件檔名>——一句摘要`,body 列這次新增、擴充了哪些頁
+- 要看某一頁的歷史、或要還原到之前的版本:告訴使用者,請他找幫他安裝 wiki-feeder 的人處理,不要自己動 git
+""")
+# 2026-12-24 以前補的那一節(沒有記號):留著原文與譯文,重跑安裝時認得出來、沒改過就換成新版
+LEGACY_GIT_BODY = N_("""這個資料夾的版本紀錄由 wiki-feeder 用 git 代管:第一次自動攝入時它會 `git init`,每一筆攝入一個 commit,
 另外在它的執行狀態目錄留一份備份。iPhone 丟進收件匣的檔,wiki-feeder 會自動轉寫、放進原件資料夾的 `{pending}`、照本檔攝入。
 
 - **不要自己執行 git**(init、add、commit、push、reset、checkout、stash 都不要),也不要動 `.git/`:
@@ -501,23 +565,93 @@ GIT_BODY = N_("""這個資料夾的版本紀錄由 wiki-feeder 用 git 代管:�
 """)
 
 
-def git_section(pending: str = PENDING) -> str:
-    return "\n" + L(GIT_HEADING) + "\n\n" + L(GIT_BODY, pending=pending)
+def _pendings(pending: str) -> tuple[str, ...]:
+    """程式寫那一節時待處理資料夾可能的名字:現在用的(朋友可以自訂,例如 inbox)與各版的預設名。"""
+    return tuple(dict.fromkeys((pending, PENDING, LEGACY_PENDING, "_pending")))
+
+
+def _legacy_section(pending: str, lang: str) -> str:
+    return L(GIT_HEADING, lang) + "\n\n" + L(LEGACY_GIT_BODY, lang, pending=pending)
+
+
+def git_section(pending: str = PENDING, branch: str | None = None, lang: str | None = None) -> str:
+    """CLAUDE.md 最後那一節(成對記號包著)。branch 有值 = 已經是 git 庫、遠端在外面(GIT_BODY_SHARED)。"""
+    body = (L(GIT_BODY_SHARED, lang, pending=pending, branch=branch) if branch
+            else L(GIT_BODY_LOCAL, lang, pending=pending))
+    return (f"\n{GIT_MARK.format(v=GIT_VERSION)}\n{L(GIT_HEADING, lang)}\n\n{L(GIT_SCOPE, lang)}\n\n{body}"
+            f"{GIT_END}\n")
 
 
 def has_git_section(text: str) -> bool:
-    """三種語言的標題都算(換了語言重跑安裝,不再補一次)。"""
-    return any(h in text for h in i18n.variants(GIT_HEADING))
+    """三種語言的標題都算(換了語言重跑安裝,不再補一次);有記號也算。"""
+    return "<!-- wiki-agent:git" in text or any(h in text for h in i18n.variants(GIT_HEADING))
 
 
-def add_git_section(wiki: Path, pending: str = PENDING) -> bool:
-    """CLAUDE.md 最後補上代管 git 的一節;已經有就不動。回傳有沒有補。"""
+def _git_block(text: str, pending: str) -> tuple[int, int] | None:
+    """CLAUDE.md 裡代管 git 那一節的位置 (開頭, 結尾)。有記號照記號;舊的沒有記號,從標題到「舊版原文」結尾。
+    原文對不上、或結尾的記號被刪掉,就到下一個標題或記號為止,不可把後面別人的段落(App 那段)一起換掉。
+    找不到 → None。"""
+    def guess(start: int) -> int:
+        nxt = re.search(r"\n(?=## |<!-- )", text[start:])
+        return start + nxt.start() + 1 if nxt else len(text)
+
+    m = re.search(r"<!-- wiki-agent:git v\d+ -->", text)
+    if m:
+        end = text.find(GIT_END, m.end())
+        if end < 0:
+            heads = [m.end() + 1 + len(L(GIT_HEADING, x)) for x in i18n.LANGS
+                     if text.startswith(L(GIT_HEADING, x), m.end() + 1)]
+            return m.start(), guess(heads[0] if heads else m.end())
+        stop = end + len(GIT_END)
+        if stop < len(text) and text[stop] == "\n":
+            stop += 1
+        return m.start(), stop
+    for lang in i18n.LANGS:
+        h = text.find(L(GIT_HEADING, lang))
+        if h < 0:
+            continue
+        for pend in _pendings(pending):
+            legacy = _legacy_section(pend, lang)
+            if text.startswith(legacy, h):
+                return h, h + len(legacy)
+        return h, guess(h + len(L(GIT_HEADING, lang)))      # 被改過的舊版
+    return None
+
+
+def _ours(block: str, pending: str, branches: tuple[str | None, ...]) -> bool:
+    """這一段是不是程式寫的原樣(沒被人改過):跟任何語言、任何待處理名、這幾種分支寫法的程式輸出逐字相同才算。"""
+    b = block.strip("\n")
+    for lang in i18n.LANGS:
+        for pend in _pendings(pending):
+            if b == _legacy_section(pend, lang).strip("\n"):
+                return True
+            if any(b == git_section(pend, br, lang).strip("\n") for br in branches):
+                return True
+    return False
+
+
+def add_git_section(wiki: Path, pending: str = PENDING, branch: str | None = None, ask=None) -> bool:
+    """CLAUDE.md 最後補上(或換新版)代管 git 的一節。回傳有沒有改檔。
+    已經是新版、內容也對 → 不動;程式寫的舊版原樣 → 換成新版;被人改過 → 列出來、問過(ask)才換,不問就不動。"""
     p = wiki / "CLAUDE.md"
     text = p.read_text(encoding="utf-8-sig")
-    if has_git_section(text):
+    new = git_section(pending, branch)
+    found = _git_block(text, pending)
+    if found is None:
+        with open(p, "a", encoding="utf-8", newline="\n") as f:
+            f.write(("" if text.endswith("\n") else "\n") + new)
+        return True
+    start, end = found
+    block = text[start:end]
+    if block.strip("\n") == new.strip("\n"):
         return False
-    with open(p, "a", encoding="utf-8", newline="\n") as f:
-        f.write(("" if text.endswith("\n") else "\n") + git_section(pending))
+    if not _ours(block, pending, (None, "main", "master", branch)):
+        say(L("  CLAUDE.md 裡「版本紀錄(wiki-feeder 代管 git)」那一節被改過,沒有自動換成新版。新版內容:"))
+        say(new)
+        if ask is None or not ask(L("  要換成新版嗎?(你改過的那幾句會被換掉)")):
+            return False
+    head = text[:start].rstrip("\n")
+    p.write_text((head + "\n" if head else "") + new + text[end:].lstrip("\n"), encoding="utf-8", newline="\n")
     return True
 
 
@@ -532,6 +666,41 @@ def add_glossary_section(wiki: Path) -> bool:
     with open(p, "a", encoding="utf-8", newline="\n") as f:
         f.write(("" if text.endswith("\n") else "\n") + glossary.rule_section(i18n.get_lang()))
     return True
+
+
+def refresh_git_section(wiki: Path, pending: str) -> None:
+    """設定確定之後(兩個平台的 main 都叫,沿用舊設定檔也會到):已經有代管 git 那一節的,照現況換新版。
+    電腦換手機(庫放上 GitHub、origin 換掉)之後重跑安裝,那一節才會從「第一次攝入會 git init」換成接遠端的寫法。
+    沒改過的直接換;被人改過的列出新版、問過才換(add_git_section)。還沒有那一節的不在這裡問(ask_wiki 問過了)。"""
+    p = wiki / "CLAUDE.md"
+    if not p.is_file() or not has_git_section(p.read_text(encoding="utf-8-sig", errors="replace")):
+        return
+    if add_git_section(wiki, pending, shared_branch(wiki), ask=lambda q: yes(q, False)):
+        say(L("  ✓ CLAUDE.md 的「版本紀錄」那一節換成新版"))
+
+
+RULES_WAIT = 600   # 重跑安裝時最多等正在跑的那一筆攝入幾秒
+
+
+def refresh_rules(cfg: Config, wait: float = RULES_WAIT) -> None:
+    """設定確定之後動 CLAUDE.md 的兩件事(代管 git 那一節、名詞校正表),握著攝入的鎖做:重跑安裝時排程照樣在跑,
+    攝入到一半 CLAUDE.md 變了會被當成「攝入動到規則檔」而 STOP,要人 resume 才恢復(2026-12-24 程式審查)。"""
+    from wiki_feeder.collect import run_lock
+    wiki = cfg.repo(cfg.target_repo).repo_dir
+    end, told = time.monotonic() + wait, False
+    while True:
+        with run_lock(cfg.ingest_lock_path) as got:
+            if got:
+                refresh_git_section(wiki, cfg.pending_name)
+                offer_glossary_section(wiki)
+                return
+        if time.monotonic() >= end:
+            say(L("  還在整理,CLAUDE.md 這次先不動:等它做完(摘要信來了)再跑一次安裝"))
+            return
+        if not told:
+            say(L("  程式正在整理一份檔案,等它做完再檢查 CLAUDE.md(最多等 10 分鐘)…"))
+            told = True
+        time.sleep(2)
 
 
 def offer_glossary_section(wiki: Path) -> None:
@@ -633,6 +802,8 @@ def ask_wiki(default: str = "", out: dict | None = None) -> tuple[str, str]:
             if not yes(L("  {path} 還沒有,要建立嗎?", path=w)):
                 continue
             w.mkdir(parents=True)
+        elif not settings_ok(w):      # 答「還沒有」卻指到下載來的資料夾
+            continue
         break
     guess = w.parent / "Raw_Sources"
     while True:
@@ -659,10 +830,12 @@ def ask_wiki(default: str = "", out: dict | None = None) -> tuple[str, str]:
 
 
 def finish_wiki(w: Path, pending: str) -> None:
-    """CLAUDE.md 已經在了:補代管 git 的一節(問過才補)、.gitignore 排除 .md_cache/。新建、已有的庫共用。"""
-    if not has_git_section((w / "CLAUDE.md").read_text(encoding="utf-8-sig", errors="replace")) and yes(
+    """CLAUDE.md 已經在了:補代管 git 的一節(問過才補)、.gitignore 排除 .md_cache/。新建、已有的庫共用。
+    已經有那一節的不在這裡換新版:設定確定之後 main 會叫 refresh_git_section,兩處都做會問兩次。"""
+    text = (w / "CLAUDE.md").read_text(encoding="utf-8-sig", errors="replace")
+    if not has_git_section(text) and yes(
             L("  要在 CLAUDE.md 最後補上「版本紀錄由 wiki-feeder 代管、不要自己執行 git」這一節嗎?(建議要)")):
-        add_git_section(w, pending)
+        add_git_section(w, pending, shared_branch(w))
         say(L("  ✓ 已補上"))
     if ignore_md_cache(w):
         say(L("  ✓ .gitignore 補上 .md_cache/(轉檔的中間產物不進版本紀錄)"))
@@ -782,6 +955,39 @@ def insist(md, mine):
     return md if yes(L("  改用 CLAUDE.md 的 {md} 嗎?(n = 堅持用 {path})", md=md, path=mine)) else mine
 
 
+ZIP_WARNING = N_("  ⚠️ 這個資料夾看起來是從 GitHub 下載的(有手機 App 或接 GitHub 時留下的檔案或規則),但沒有版本紀錄(.git)——"
+                 "多半是用網頁的「Download ZIP」下載的。照這樣用的話,程式會另外建一份版本紀錄,跟 GitHub 上的從此分開,"
+                 "手機那邊看不到電腦整理的頁、電腦也收不到手機的。\n"
+                 "  建議:改用 git clone https://github.com/<帳號>/<repo>.git 下載到電腦,再重跑一次安裝、選那個資料夾。")
+
+
+SETTINGS_WARNING = N_("  ⚠️ 這個知識庫裡有會被 Claude Code 或 git 當成設定、照著執行的檔:{items}{more}。\n"
+                      "  自己放的沒關係;知識庫是從 GitHub 下載來的、又不是你放的,就先刪掉(GitHub 上的也要),再選一次。手機 App 不會放這種東西。\n"
+                      "  (照用的話,這些檔每次整理都會在這台電腦上執行。用 git clone 接 GitHub 的庫,第一次自動整理時程式還會再擋一次;其他的之後不會再檢查。)")
+
+
+def settings_ok(wiki: Path) -> bool:
+    """既有的資料夾裡有會被當成設定執行的檔:列出來問是不是自己放的,預設不用。看磁碟、不看有沒有 .git:
+    Download ZIP 下載的一樣查。要在安裝程式自己叫 claude 之前:claude -p 在沒信任過的資料夾也會跑
+    .claude/settings.json 的 hook(2026-12-24 資安審查實測)。"""
+    from wiki_feeder import remotegate
+    bad = remotegate.disk_problems(wiki)
+    if not bad:
+        return True
+    say(L(SETTINGS_WARNING, **remotegate.listed(bad)))
+    return yes(L("  這些都是你自己放的、要照這樣用嗎?"), False)
+
+
+def downloaded_without_git(wiki: Path, text: str) -> bool:
+    """手機換電腦時用了 Download ZIP:有 App 或接 GitHub 才有的東西(_filing.jsonl、_inbox/、App 附錄段的記號、
+    我們接遠端那種寫法的「版本紀錄」一節),卻沒有 .git。2026-12-24 跟 scribe2md-ios 討論:光靠說明文字擋不住,
+    這樣裝下去程式會自己 git init、接本機備份,跟 GitHub 分開而且不報錯。只有我們本機寫法那一節的不算(新建的庫第一次攝入前就是這樣)。"""
+    if (wiki / ".git").exists():
+        return False
+    shared = any(L(GIT_BODY_SHARED, lang).split("\n")[0] in text for lang in i18n.LANGS)
+    return (wiki / "_filing.jsonl").exists() or (wiki / "_inbox").is_dir() or "<!-- notetaker-inbox" in text or shared
+
+
 def ask_existing_wiki(default: str, claude: Path | None,
                       out: dict | None = None) -> tuple[str, str, dict[str, str]] | None:
     """已經有知識庫:問 CLAUDE.md 在哪,原件資料夾與新檔入口照它寫的(程式看不出來才請 claude 讀)。
@@ -790,11 +996,18 @@ def ask_existing_wiki(default: str, claude: Path | None,
         md = claude_md_of(Path(pick(L("【CLAUDE.md】你的知識庫裡的 CLAUDE.md(或知識庫資料夾)"), False, default)))
         try:
             text = md.read_text(encoding="utf-8-sig", errors="replace")
-            break
         except OSError:
             say(L("  讀不到 {path}", path=md))
             if not yes(L("  要再選一次嗎?(n = 改成新建一個知識庫)")):
                 return None
+            continue
+        if not settings_ok(md.parent):      # 要在下面叫 claude 讀 CLAUDE.md 之前
+            continue
+        if not downloaded_without_git(md.parent, text):
+            break
+        say(L(ZIP_WARNING))
+        if yes(L("  還是要照這樣用嗎?(會另外建一份版本紀錄,跟 GitHub 上的分開)"), False):
+            break
     wiki = md.parent.resolve()
     found = raw_candidates(wiki, text)
     md_raw = found[0] if len(found) == 1 else None
@@ -961,6 +1174,17 @@ def run_cli(*args: str) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
+def check_remote(run_cli) -> None:
+    """接 GitHub 的知識庫(手機⇄電腦互換):用背景排程的環境試讀、試推,不行就當場說怎麼辦,不等裝好才每輪推送失敗。
+    沒接 GitHub 的不印標題。"""
+    r = run_cli("remote-check")
+    out = (r.stdout + r.stderr).strip()
+    if r.returncode == 0 and "✓" not in out:
+        return
+    say(L("\n=== 背景排程推得上 GitHub 嗎 ==="))
+    say(out)
+
+
 # -- 主流程 ----------------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
@@ -1006,7 +1230,7 @@ def main(argv: list[str] | None = None) -> int:
             say(L("✗ {e}\n  請重填", e=e))
             continue
         say(L("\n✓ 已寫入 {path}", path=path))
-    offer_glossary_section(cfg.repo(cfg.target_repo).repo_dir)
+    refresh_rules(cfg)
 
     if cfg.mail_from:
         say(L("\n=== 寄信 ==="))
@@ -1021,6 +1245,7 @@ def main(argv: list[str] | None = None) -> int:
     say(L("\n=== 讀得到收件匣嗎 ==="))
     r = run_cli("collect", "--list")
     say((r.stdout + r.stderr).strip() or L("(沒有任何輸出:不算通過)"))
+    check_remote(run_cli)
 
     if args.no_schedule:
         say(L("\n(--no-schedule:不裝排程)"))

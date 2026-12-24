@@ -12,6 +12,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).parents[1]
 
 
@@ -216,8 +218,6 @@ def test_glossary_section_is_offered_even_when_the_old_config_is_kept(tmp_path, 
     ws.offer_glossary_section(tmp_path)
     ws.offer_glossary_section(tmp_path)
     assert len(asked) == 1 and glossary.has_rule((tmp_path / "CLAUDE.md").read_text(encoding="utf-8"))
-    for name in ("winsetup", "macsetup"):
-        assert "offer_glossary_section(cfg.repo(cfg.target_repo).repo_dir)" in (ROOT / "scripts" / f"{name}.py").read_text(encoding="utf-8")
 
 
 # -- 已經有知識庫:照它的 CLAUDE.md(使用者 2026-10-27) ----------------------------------------
@@ -368,3 +368,278 @@ def test_existing_wiki_whose_rules_point_at_the_phone_apps_folder_asks_for_anoth
     _answers(monkeypatch, "", "n", str(r), "n", "", str(good), "")   # CLAUDE.md、不對、改選 App 的、堅持、入口、擋下後另選、補 git
     got = ws.ask_existing_wiki(str(w2 / "CLAUDE.md"), None)
     assert got is not None and got[1] == str(good.resolve())
+
+
+def _g(*a: str, cwd: Path) -> None:
+    subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("branch", ["main", "master"])
+def test_existing_git_wiki_writes_the_remotes_default_branch(tmp_path, branch):
+    """朋友自己 clone 的 GitHub 庫(手機⇄電腦互換):設定檔寫遠端的預設分支,main、master 都要能接。
+    2026-12-24 隔離實測:沒寫的話預設 master,接 App 建的 main 庫每輪都「查不出本機哪些 commit 驗證過」、不攝入。"""
+    hub, seed, wiki = tmp_path / "hub.git", tmp_path / "seed", tmp_path / "WIKI"
+    _g("init", "-q", "--bare", "-b", branch, str(hub), cwd=tmp_path)
+    _g("init", "-q", "-b", branch, str(seed), cwd=tmp_path)
+    (seed / "CLAUDE.md").write_text("# 規則\n", encoding="utf-8")
+    _g("add", "-A", cwd=seed)
+    _g("-c", "user.name=a", "-c", "user.email=a", "commit", "-q", "-m", "一", cwd=seed)
+    _g("push", "-q", str(hub), branch, cwd=seed)
+    _g("clone", "-q", str(hub), str(wiki), cwd=tmp_path)
+    (tmp_path / "Raw_Sources").mkdir()
+
+    text = ws.render_config({"wiki": str(wiki), "raw": str(tmp_path / "Raw_Sources"), "lang": "zh-Hant"})
+
+    assert f'branch = "{branch}"' in text
+    assert ws.wiki_branch(tmp_path / "Raw_Sources") is None       # 不是 git 庫:不寫,程式自己 init(預設 master)
+
+
+APP_BLOCK = "\n<!-- notetaker-inbox v2 -->\n## 從手機來的檔\n\n只給雲端排程用。\n<!-- /notetaker-inbox -->\n"
+
+
+def _legacy(pending: str = "_Pending") -> str:
+    return "\n" + ws.GIT_HEADING + "\n\n" + ws.L(ws.LEGACY_GIT_BODY, pending=pending)
+
+
+def test_git_section_has_paired_marks_and_says_where_it_applies(tmp_path):
+    """手機⇄電腦互換(2026-12-24 跟 scribe2md-ios 約定):同一份 CLAUDE.md 也給雲端排程讀,這一節要寫明只限
+    裝了 Wiki Agent 的電腦、成對記號帶版本;已經是 git 庫、遠端在外面的不寫 git init 與本機備份。"""
+    local = ws.git_section("_Pending")
+    assert local.lstrip("\n").startswith("<!-- wiki-agent:git v1 -->") and local.rstrip().endswith(ws.GIT_END)
+    assert "雲端排程" in local and "`git init`" in local
+    shared = ws.git_section("_Pending", "main")
+    assert "`main`" in shared and "git init" not in shared and "備份" not in shared
+
+
+def test_rerun_upgrades_an_untouched_old_section_and_leaves_the_app_block_alone(tmp_path):
+    """今天以前補的那一節(沒有記號)原樣沒改過:重跑安裝換成新版;App 那段一個位元組都不動。"""
+    (tmp_path / "CLAUDE.md").write_text("# 原本的規則\n" + _legacy() + APP_BLOCK, encoding="utf-8")
+
+    assert ws.add_git_section(tmp_path, "_Pending")
+
+    text = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+    assert text.startswith("# 原本的規則\n") and text.endswith(APP_BLOCK)
+    assert text.count("<!-- wiki-agent:git v1 -->") == 1 and ws.L(ws.LEGACY_GIT_BODY, pending="_Pending") not in text
+    assert not ws.add_git_section(tmp_path, "_Pending")                          # 已經是新版:不動
+
+
+def test_rerun_upgrades_the_section_of_a_wiki_with_its_own_pending_name(tmp_path):
+    """待處理資料夾自訂名字(spec §5.13,例如 inbox):沒改過的那一節照樣認得出是程式寫的,直接換、不問。"""
+    for old in (_legacy("inbox"), ws.git_section("inbox")):
+        (tmp_path / "CLAUDE.md").write_text("# 規則\n\n" + old, encoding="utf-8")
+        assert ws.add_git_section(tmp_path, "inbox", "main")
+        text = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+        assert text.count(ws.GIT_END) == 1 and ws.git_section("inbox", "main").strip() in text
+
+
+def test_rerun_asks_before_replacing_a_section_someone_edited(tmp_path):
+    """被人改過的那一節不自動蓋:列出新版、問過才換;不換就一個位元組都不動。"""
+    edited = "# 規則\n" + _legacy().replace("不要自己動 git", "不要自己動 git;我另外規定:每週五備份") + APP_BLOCK
+    (tmp_path / "CLAUDE.md").write_text(edited, encoding="utf-8")
+
+    assert not ws.add_git_section(tmp_path, "_Pending", ask=lambda q: False)
+    assert (tmp_path / "CLAUDE.md").read_text(encoding="utf-8") == edited
+    assert ws.add_git_section(tmp_path, "_Pending", ask=lambda q: True)
+    text = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "每週五備份" not in text and text.endswith(APP_BLOCK)
+
+
+def test_rerun_switches_to_the_shared_wording_when_the_wiki_now_has_a_github_remote(tmp_path):
+    """本機版的那一節沒改過、庫後來接上 GitHub(電腦換手機):換成「遠端在外面」的寫法。"""
+    (tmp_path / "CLAUDE.md").write_text("# 規則\n" + ws.git_section("_Pending"), encoding="utf-8")
+    assert ws.add_git_section(tmp_path, "_Pending", "master")
+    assert "`master`" in (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+
+
+def test_check_remote_is_silent_without_github_and_shows_failures(monkeypatch):
+    """沒接 GitHub 的知識庫不印標題(大多數朋友);推不上去要整段印出來,含怎麼辦。"""
+    said: list[str] = []
+    monkeypatch.setattr(ws, "say", said.append)
+    ok = subprocess.CompletedProcess([], 0, "沒有接 GitHub 的知識庫,不用試\n", "")
+    ws.check_remote(lambda *a: ok)
+    assert said == []
+    bad = subprocess.CompletedProcess([], 1, "WIKI:背景排程推不上去\n怎麼辦:…\n", "")
+    ws.check_remote(lambda *a: bad)
+    assert len(said) == 2 and "推不上去" in said[1]
+
+
+def test_shared_branch_matches_the_gate_any_origin_but_the_local_backup(tmp_path):
+    """CLAUDE.md 的寫法跟進門檢查同一個判斷:不看網址長相;只有程式代管時建的本機備份 wiki-origin.git 不算外面的。
+    2026-12-24 隔離實測:只認網址時,本機 bare repo 當遠端的庫 CLAUDE.md 寫成「第一次攝入會 git init」、進門檢查卻打開。"""
+    hub, wiki = tmp_path / "hub.git", tmp_path / "WIKI"
+    _g("init", "-q", "--bare", "-b", "master", str(hub), cwd=tmp_path)
+    _g("init", "-q", "-b", "master", str(wiki), cwd=tmp_path)
+    _g("-c", "user.name=a", "-c", "user.email=a", "commit", "-q", "--allow-empty", "-m", "一", cwd=wiki)
+    assert ws.shared_branch(wiki) is None                                    # 沒有 origin
+    _g("remote", "add", "origin", str(hub), cwd=wiki)
+    assert ws.shared_branch(wiki) == "master"
+    _g("remote", "set-url", "origin", str(tmp_path / "state" / "wiki-origin.git"), cwd=wiki)
+    assert ws.shared_branch(wiki) is None
+
+
+def test_rerunning_setup_after_moving_the_wiki_to_github_rewrites_the_git_section(tmp_path, monkeypatch):
+    """電腦換手機:程式代管的庫(origin 是本機備份 wiki-origin.git)放上 GitHub、換了 origin,重跑安裝(沿用設定檔也算)
+    那一節要換成接遠端的寫法;還沒換 origin 時一個位元組都不動。"""
+    monkeypatch.setattr(ws, "say", lambda *a: None)
+    wiki, backup, hub = tmp_path / "WIKI", tmp_path / "state" / "wiki-origin.git", tmp_path / "hub.git"
+    wiki.mkdir()
+    (wiki / "CLAUDE.md").write_text("# 規則\n" + ws.git_section("_Pending"), encoding="utf-8")
+    for bare in (backup, hub):
+        bare.mkdir(parents=True)
+        _g("init", "-q", "--bare", "-b", "master", str(bare), cwd=tmp_path)
+    _g("init", "-q", "-b", "master", str(wiki), cwd=tmp_path)
+    _g("-c", "user.name=a", "-c", "user.email=a", "commit", "-q", "--allow-empty", "-m", "一", cwd=wiki)
+    _g("remote", "add", "origin", str(backup), cwd=wiki)
+    before = (wiki / "CLAUDE.md").read_bytes()
+
+    ws.refresh_git_section(wiki, "_Pending")
+    assert (wiki / "CLAUDE.md").read_bytes() == before
+
+    _g("remote", "set-url", "origin", str(hub), cwd=wiki)
+    ws.refresh_git_section(wiki, "_Pending")
+    text = (wiki / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "`master`" in text and "git init" not in text and text.count("<!-- wiki-agent:git v1 -->") == 1
+
+
+def test_both_installers_refresh_the_rules_even_when_reusing_the_config():
+    """沿用設定檔重跑安裝不走 ask_wiki:兩個平台的 main 要在設定確定之後自己叫 refresh_rules(代管 git 那一節、名詞校正表)。"""
+    for name, call in (("winsetup", "    refresh_rules(cfg)\n"), ("macsetup", "    ws.refresh_rules(cfg)\n")):
+        src = (ROOT / "scripts" / f"{name}.py").read_text(encoding="utf-8")
+        assert call in src[src.index("def main("):], name
+
+
+def test_rerunning_setup_never_touches_the_rules_while_an_ingest_is_running(tmp_path, monkeypatch):
+    """攝入到一半 CLAUDE.md 變了會被當成「攝入動到規則檔」而 STOP:等鎖;等不到就不動、講清楚;放開了兩件事都做。"""
+    from types import SimpleNamespace
+    from wiki_feeder import glossary
+    from wiki_feeder.collect import run_lock
+    wiki, lock, said = tmp_path / "WIKI", tmp_path / "state" / "ingest.lock", []
+    wiki.mkdir()
+    old = "# 規則\n\n" + _legacy()
+    (wiki / "CLAUDE.md").write_text(old, encoding="utf-8")
+    cfg = SimpleNamespace(ingest_lock_path=lock, pending_name="_Pending", target_repo="f",
+                          repo=lambda k: SimpleNamespace(repo_dir=wiki))
+    monkeypatch.setattr(ws, "say", said.append)
+    monkeypatch.setattr("builtins.input", lambda *_: "")
+    with run_lock(lock) as got:
+        assert got
+        ws.refresh_rules(cfg, wait=0)
+    assert (wiki / "CLAUDE.md").read_text(encoding="utf-8") == old and len(said) == 1
+
+    ws.refresh_rules(cfg, wait=0)
+    text = (wiki / "CLAUDE.md").read_text(encoding="utf-8")
+    assert ws.GIT_END in text and glossary.has_rule(text)
+
+
+def test_missing_end_mark_does_not_swallow_the_app_block(tmp_path):
+    """結尾的記號被人刪掉:那一節只到下一個標題或記號,答「換新版」時 App 的收件規則要留著。"""
+    broken = ws.git_section("_Pending").replace(ws.GIT_END + "\n", "")
+    (tmp_path / "CLAUDE.md").write_text("# 規則\n" + broken + APP_BLOCK, encoding="utf-8")
+    assert ws.add_git_section(tmp_path, "_Pending", ask=lambda q: True)
+    text = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "notetaker-inbox v2" in text and "只給雲端排程用。" in text and text.count(ws.L(ws.GIT_HEADING)) == 1
+
+
+def test_the_desktop_apps_own_local_settings_are_not_questioned(tmp_path):
+    """桌面版 Claude Code 自己建的 settings.local.json 程式不讀:不拿來嚇人。子資料夾的規則檔、symlink 照查。"""
+    from wiki_feeder.remotegate import disk_problems
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.local.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_text("# 規則\n", encoding="utf-8")
+    assert disk_problems(tmp_path) == []
+    (tmp_path / "Wiki_Pages").mkdir()
+    (tmp_path / "Wiki_Pages" / "CLAUDE.md").write_text("x", encoding="utf-8")
+    assert len(disk_problems(tmp_path)) == 1
+
+
+def test_new_wiki_question_also_checks_a_folder_that_already_exists(tmp_path, monkeypatch):
+    """答「還沒有知識庫」卻指到下載來的資料夾:一樣要問。超過五項要說總共幾項,不可讓人以為只有這些。"""
+    wiki, said, answers = tmp_path / "WIKI", [], []
+    (wiki / ".claude").mkdir(parents=True)
+    for i in range(7):
+        (wiki / ".claude" / f"{i}.json").write_text("{}", encoding="utf-8")
+
+    class Stop(Exception):
+        pass
+
+    def pick_twice(*a):
+        answers.append(1)
+        if len(answers) > 1:
+            raise Stop
+        return str(wiki)
+
+    asked = []
+    monkeypatch.setattr(ws, "say", said.append)
+    monkeypatch.setattr(ws, "pick", pick_twice)
+    monkeypatch.setattr(ws, "sync_kind_of", lambda p: None)
+    monkeypatch.setattr("builtins.input", lambda q="": asked.append(q) or "")
+    with pytest.raises(Stop):
+        ws.ask_wiki(str(wiki))
+    assert len(asked) == 1 and any("7" in x and ".claude/0.json" in x for x in said)
+
+
+@pytest.mark.parametrize("zipped", [False, True])
+def test_setup_checks_a_downloaded_wiki_before_claude_reads_it(tmp_path, monkeypatch, zipped):
+    """朋友從 GitHub 下載的庫(clone 或 Download ZIP)裡有 .claude/settings.json:安裝程式要在自己叫 claude 讀 CLAUDE.md
+    之前就問,預設不用。ZIP 的沒有 .git,之後變成「只用本機遠端」的庫,攝入那關不會再查。"""
+    wiki, hub, said = tmp_path / "WIKI", tmp_path / "hub.git", []
+    (wiki / ".claude").mkdir(parents=True)
+    (wiki / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
+    (wiki / "CLAUDE.md").write_text("# 規則\n", encoding="utf-8")
+    _g("init", "-q", "--bare", "-b", "main", str(hub), cwd=tmp_path)
+    _g("init", "-q", "-b", "main", cwd=wiki)
+    _g("add", "-f", "-A", cwd=wiki)
+    _g("-c", "user.name=a", "-c", "user.email=a", "commit", "-q", "-m", "一", cwd=wiki)
+    _g("remote", "add", "origin", str(hub), cwd=wiki)
+    if zipped:
+        import shutil
+        shutil.rmtree(wiki / ".git")
+
+    class Stop(Exception):
+        pass
+
+    def pick_twice(*a, seen=[]):
+        seen.append(1)
+        if len(seen) > 1:
+            raise Stop
+        return str(wiki)
+
+    monkeypatch.setattr(ws, "say", said.append)
+    monkeypatch.setattr(ws, "pick", pick_twice)
+    monkeypatch.setattr("builtins.input", lambda *_: "")
+    monkeypatch.setattr(ws, "claude_find_raw", lambda *a: pytest.fail("還沒問就叫 claude 讀了"))
+    with pytest.raises(Stop):                                      # 按 Enter = 不用,回去重選
+        ws.ask_existing_wiki(str(wiki), Path("claude"))
+    assert any(".claude/settings.json" in x for x in said)
+
+
+def test_downloaded_zip_is_recognised_but_a_fresh_local_wiki_is_not(tmp_path):
+    """手機換電腦用了 Download ZIP:有 App 或接 GitHub 才有的東西卻沒有 .git → 認得出來;新建的庫第一次攝入前
+    (只有本機寫法那一節、沒有 .git)不算;已經是 git 庫的不算。"""
+    wiki = tmp_path / "WIKI"
+    wiki.mkdir()
+    assert not ws.downloaded_without_git(wiki, "# 規則\n" + ws.git_section("_Pending"))
+    assert ws.downloaded_without_git(wiki, "# 規則\n" + ws.git_section("_Pending", "master"))
+    assert ws.downloaded_without_git(wiki, "# 規則\n<!-- notetaker-inbox v2 -->\n")
+    (wiki / "_filing.jsonl").write_text("", encoding="utf-8")
+    assert ws.downloaded_without_git(wiki, "# 規則\n")
+    (wiki / ".git").mkdir()
+    assert not ws.downloaded_without_git(wiki, "# 規則\n")
+
+
+def test_setup_warns_about_a_zip_download_and_asks_again_by_default(tmp_path, monkeypatch):
+    """ZIP 下載的庫:警告、預設不照用(再問一次位置);堅持 y 才照用。"""
+    wiki = tmp_path / "WIKI"
+    wiki.mkdir()
+    (wiki / "CLAUDE.md").write_text("# 規則\n", encoding="utf-8")
+    (wiki / "_inbox").mkdir()
+    (tmp_path / "Raw_Sources").mkdir()
+    said: list[str] = []
+    monkeypatch.setattr(ws, "say", lambda *a: said.append(" ".join(map(str, a))))
+    answers = iter([str(wiki / "CLAUDE.md"), "", str(wiki / "CLAUDE.md"), "y"] + [""] * 30)
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+
+    got = ws.ask_existing_wiki(str(wiki), None)
+
+    assert got is not None and Path(got[0]) == wiki.resolve()
+    assert sum(ws.L(ws.ZIP_WARNING) in x for x in said) == 2

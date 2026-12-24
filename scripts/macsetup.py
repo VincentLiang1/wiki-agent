@@ -182,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
             say(L("✗ {e}\n  請重填", e=e))
             continue
         say(L("\n✓ 已寫入 {path}", path=path))
-    ws.offer_glossary_section(cfg.repo(cfg.target_repo).repo_dir)
+    ws.refresh_rules(cfg)
 
     if cfg.mail_from:
         say(L("\n=== 寄信 ==="))
@@ -200,6 +200,7 @@ def main(argv: list[str] | None = None) -> int:
     say(L("\n=== 讀得到收件匣嗎(在終端機裡) ==="))
     r = run_cli("collect", "--list")
     say((r.stdout + r.stderr).strip() or L("(沒有任何輸出:不算通過)"))
+    ws.check_remote(run_cli)
 
     if args.no_schedule:
         say(L("\n(--no-schedule:不裝排程)"))

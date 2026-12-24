@@ -97,6 +97,9 @@ def scribe_root_for(platform: str, home: Path, env: Mapping[str, str]) -> Path:
     return home / "Library" / "Application Support" / "meeting-scribe"
 
 
+LOCAL_ORIGIN_NAME = "wiki-origin.git"   # 程式代管 git 時的本機 bare repo(安裝程式用它認出「不是外面的遠端」)
+
+
 @dataclass(frozen=True)
 class FuturesConfig:
     repo_dir: Path                      # 本機稀疏副本
@@ -257,6 +260,9 @@ class Config:
     # `collect --only` 這輪不收的收件匣(cli._only 拿掉的):原件同步的重疊檢查照樣要避開它們,
     # 不然 `--only originals` 時收件匣全是 None,原件資料夾設在 _WikiBox 裡也照跑(2026-12-24 程式審查)
     inboxes_off: tuple[Path, ...] = ()
+    # 進門檢查(remotegate.py,§5.13):代管 git 的庫,遠端不是程式自己的本機 bare repo(接了 GitHub)就自動跑;
+    # 這個開關另外強制打開(測試用本機遠端模擬 GitHub)。使用者本人的雙庫不是代管,不受影響(使用者 2026-12-24)
+    remote_gate: bool = False
     lang: str = SOURCE                  # 介面語言(i18n.py):朋友的設定檔 [general] language;使用者本人永遠 zh-Hant
 
     @property
@@ -299,6 +305,16 @@ class Config:
         return self.state_dir / "ingest.stop"
 
     @property
+    def remote_accepted_path(self) -> Path:
+        # 進門檢查擋下、人看過後 `accept-remote` 放行的遠端 commit(每個庫一筆):之後只檢查它之後的
+        return self.state_dir / "remote_accepted.json"
+
+    @property
+    def remote_vetted_path(self) -> Path:
+        # 每個代管庫最後一次看過的本機 HEAD(remotegate.vet_head):跟現在的不同,叫 claude 之前先查整棵樹
+        return self.state_dir / "remote_vetted.json"
+
+    @property
     def verified_heads_path(self) -> Path:
         # 每個庫最後一個驗證通過的 commit:補推只推到這裡,超出的是當掉那輪沒驗證過的 commit
         return self.state_dir / "verified_heads.json"
@@ -306,7 +322,7 @@ class Config:
     @property
     def local_origin(self) -> Path:
         # 程式代管 git 的遠端:本機 bare repo,推送、補推、「已驗證」照雙庫那套走,另外多一份本機備份
-        return self.state_dir / "wiki-origin.git"
+        return self.state_dir / LOCAL_ORIGIN_NAME
 
     @property
     def outside_git_dir(self) -> Path:

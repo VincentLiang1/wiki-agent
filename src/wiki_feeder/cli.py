@@ -122,6 +122,9 @@ def main(argv: list[str] | None = None, cfg: Config | None = None) -> int:
     rg.add_argument("name", help=L("檔名,例如 IMG_5872.JPG"))
     rg.add_argument("--note", required=True, help=L("背景說明,會寫進攝入提示"))
     sub.add_parser("resume", help=L("檢查過 STOP 之後解除:恢復攝入與補推"))
+    sub.add_parser("remote-check", help=L("接 GitHub 的知識庫:用背景排程的環境試讀、試推(只試,不推任何東西)"))
+    ar = sub.add_parser("accept-remote", help=L("進門檢查擋下、人看過沒問題之後放行(只放行指名的那一筆與它之前的)"))
+    ar.add_argument("sha", help=L("警示上寫的那一串雜湊"))
     w = sub.add_parser("watch", help=L("朋友版的簡易看門狗一輪:哪一輪卡住、排程沒載入就發警示到當日摘要,"
                                        "Mac 並做 iCloud 定時重啟(每 3 分鐘;不自動修)"))
     w.add_argument("--prefix", default="wiki-feeder" if sys.platform == "win32" else "io.github.wiki-agent",
@@ -442,6 +445,19 @@ def main(argv: list[str] | None = None, cfg: Config | None = None) -> int:
         from .ingest import resume
         print(resume(cfg))
         return 0
+
+    if args.cmd == "remote-check":
+        from . import remoteprobe
+        from .ingest import _shared_remote
+        ok, lines = remoteprobe.check(cfg, _shared_remote)
+        print("\n".join(lines))
+        return 0 if ok else 1
+
+    if args.cmd == "accept-remote":
+        from .ingest import accept_remote
+        ok, lines = accept_remote(cfg, args.sha)
+        print("\n".join(lines))
+        return 0 if ok else 1
 
     if args.cmd == "ledger":
         with Ledger(cfg.ledger_path) as led:
