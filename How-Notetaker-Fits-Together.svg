@@ -99,8 +99,8 @@
 <use href="#i-clock" x="366.88" y="453.68" width="14" height="14" class="cg"/>
 <text x="384.9" y="465.0" class="lbl" text-anchor="start">Computer checks every minute</text>
 <rect x="45.0" y="486" width="310" height="84" rx="12" class="card k3"/>
-<use href="#i-cloud" x="115.928" y="498.24" width="20" height="20" class="c3"/>
-<text x="139.9" y="514.0" class="t" text-anchor="start">Claude in the cloud</text>
+<use href="#i-cloud" x="126.008" y="498.24" width="20" height="20" class="c3"/>
+<text x="150.0" y="514.0" class="t" text-anchor="start">Claude on phone</text>
 <text x="200.0" y="533.0" class="s" text-anchor="middle">A scheduled task you set up</text>
 <text x="200.0" y="552.0" class="s" text-anchor="middle">Writes notes</text>
 <rect x="405.0" y="486" width="310" height="84" rx="12" class="card k3"/>

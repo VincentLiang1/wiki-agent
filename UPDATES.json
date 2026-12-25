@@ -1,5 +1,13 @@
 [
  {
+  "source": "224c0a9",
+  "date": "2026-12-25",
+  "needs_human": false,
+  "zh-Hant": "- 只改說明文件,用詞跟會議助手 App 2.0.0 一致:「雲端 Claude」改叫「手機 Claude」、「排程工作」改叫「排程任務」,原件備份註明可以關掉。不必做任何事",
+  "zh-Hans": "- 只改说明文档,用词跟会议助手 App 2.0.0 一致:「云端 Claude」改叫「手机 Claude」、「调度工作」改叫「调度任务」,原件备份注明可以关掉。不必做任何事",
+  "en": "- Documentation only: wording now matches Notetaker app 2.0.0 (\"Claude in the cloud\" is now \"Claude on phone\"), and the guide notes that backing up originals can be turned off. Nothing to do"
+ },
+ {
   "source": "a3fc16b",
   "date": "2026-12-25",
   "needs_human": false,

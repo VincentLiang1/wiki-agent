@@ -17,7 +17,7 @@ wiki-agent 是一支在你電腦上常駐的小程式,替你照「LLM Wiki」做
 
 wiki-agent 是「會議助手」全套的第 3 層:手機上的會議助手 App 負責錄音與逐字稿、會議助手電腦版負責在電腦上錄音與轉檔,wiki-agent 把它們送來的東西整理進你的知識庫。三者怎麼串起來見〈[會議助手全套服務架構](How-Notetaker-Fits-Together.zh-TW.md)〉。
 
-沒有常開的電腦?會議助手 App 2.0.0 起(即將推出)也可以改走「行動知識庫」:手機直接送上你的 GitHub,由雲端 Claude 定時整理,不用 wiki-agent。兩條路的差別也在同一份說明裡。
+沒有常開的電腦?會議助手 App 2.0.0 起(即將推出)也可以改走「行動知識庫」:手機直接送上你的 GitHub,由手機 Claude 定時整理,不用 wiki-agent。兩條路的差別也在同一份說明裡。
 
 下載:手機 App「會議助手」[iPhone(App Store)](https://apps.apple.com/tw/app/id6824144336)、[Android(Google Play)](https://play.google.com/store/apps/details?id=tw.vli.scribe2md);會議助手電腦版看〈[會議助手電腦版使用手冊](https://github.com/VincentLiang1/notetaker-desktop/blob/main/README.zh-TW.md)〉(開頭就是下載連結)。
 

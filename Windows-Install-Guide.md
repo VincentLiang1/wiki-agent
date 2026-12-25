@@ -125,7 +125,7 @@ Claude fixes the page and also records the correction in the knowledge base's na
 
 ## (Optional) Let your phone organize it too: put the wiki on GitHub
 
-From Notetaker app 2.0.0 (coming soon), the phone's cloud schedule can organize the same wiki, so this computer doesn't have to stay on. To do that, put the wiki in a private GitHub repo of your own:
+From Notetaker app 2.0.0 (coming soon), Claude on phone can organize the same wiki on a schedule, so this computer doesn't have to stay on. To do that, put the wiki in a private GitHub repo of your own:
 
 1. On the GitHub website, create an **empty private repo** (**don't** tick README, .gitignore or license; otherwise the repo starts with content and the push is rejected)
 2. Open a command window (search the Start menu for "Command Prompt"), go to the wiki folder (for example `C:\Users\<account>\LLMWiki\WIKI`; use your own location) and type, one line at a time (replace `<account>` and `<repo>` with yours):

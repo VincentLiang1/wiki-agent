@@ -141,7 +141,7 @@ Claude fixes the page and also records the correction in the knowledge base's na
 
 ## (Optional) Let your phone organize it too: put the wiki on GitHub
 
-From Notetaker app 2.0.0 (coming soon), the phone's cloud schedule can organize the same wiki, so this computer doesn't have to stay on. To do that, put the wiki in a private GitHub repo of your own:
+From Notetaker app 2.0.0 (coming soon), Claude on phone can organize the same wiki on a schedule, so this computer doesn't have to stay on. To do that, put the wiki in a private GitHub repo of your own:
 
 1. On the GitHub website, create an **empty private repo** (**don't** tick README, .gitignore or license; otherwise the repo starts with content and the push is rejected)
 2. Open Terminal, go to the wiki folder (for example `~/LLMWiki/WIKI`; use your own location) and type, one line at a time (replace `<account>` and `<repo>` with yours):
@@ -164,7 +164,7 @@ From Notetaker app 2.0.0 (coming soon), the phone's cloud schedule can organize 
 
 1. Open Terminal and download the repo with `git clone https://github.com/<account>/<repo>.git` (for example into `~/LLMWiki/WIKI`). ⚠️ Don't use "Download ZIP" on the GitHub website: that has no version history and can't connect back to GitHub. The first time it asks for your GitHub user name and password: paste a GitHub personal access token as the password, and the Mac keeps it in Keychain
 2. When installing wiki-agent, answer y to "Do you already have an LLM Wiki" and paste the CLAUDE.md in that folder. The branch is read from GitHub's default branch, and the last step tries a push
-3. Originals such as PDFs and photos are not on GitHub and don't come down with `git clone`. If backing up originals is turned on in the phone app, setup asks "[Originals from your phone] … Copy them to the originals folder on this computer too?" Answer **y** and they are copied automatically to the originals folder next to the wiki (copy only; the cloud copies are never deleted). On Android you choose the originals folder in the app, and the Mac needs Google Drive for desktop. If wiki-agent is already installed, run setup again and answer **n** when it asks whether to keep the existing settings
+3. Originals such as PDFs and photos are not on GitHub and don't come down with `git clone`. If Back Up Originals to iCloud (on Android, to Google Drive) is turned on in the phone app, setup asks "[Originals from your phone] … Copy them to the originals folder on this computer too?" Answer **y** and they are copied automatically to the originals folder next to the wiki (copy only; the cloud copies are never deleted). On Android you choose the originals folder in the app, and the Mac needs Google Drive for desktop. If wiki-agent is already installed, run setup again and answer **n** when it asks whether to keep the existing settings
 
 ## Updating
 

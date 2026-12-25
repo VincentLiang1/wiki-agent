@@ -44,7 +44,7 @@ Install the Notetaker app on your phone (version 2.0.0 or later, coming soon), t
 
 | | Phone only (recommended) | My computer |
 | --- | --- | --- |
-| Who organizes | Claude in the cloud, on the schedule you set | Wiki Agent on your computer, as soon as something arrives |
+| Who organizes | Claude on phone, on the schedule you set | Wiki Agent on your computer, as soon as something arrives |
 | What you need | A GitHub account (free) and a paid Claude plan | A computer that stays on, Wiki Agent, and a paid Claude plan |
 | Where the knowledge base lives | A private repo on your GitHub | Your computer; you can also put it on GitHub |
 | Reading on your phone | Yes | Only after you put the knowledge base on GitHub |
@@ -56,7 +56,7 @@ A repo is simply a folder on GitHub. You don't need to know Git; the app creates
 
 1. In the app, tap Create my Wiki › On this phone only and follow the 4 steps: sign in to GitHub, create the repo, set up a scheduled task in Claude, and send a sample
 2. Record, or import documents and photos. Your phone turns them into text first; then tap Send
-3. Claude in the cloud picks them up on schedule and writes the notes. In a hurry? Run the task right away at claude.ai
+3. Claude picks them up on schedule and writes the notes. In a hurry? Run the task right away at claude.ai
 4. Read and search under LLM Wiki in the app. Pages you have downloaded work offline
 
 ### With a computer: install Wiki Agent
@@ -73,7 +73,7 @@ You can also drop whiteboard photos, scans and Office files straight into that f
 Yes. The notes are the same kind of text files either way, and they stay with you; the same knowledge base can be organized by the phone for a while and by the computer for a while:
 
 - **Phone to computer**: get the repo the app created onto your computer with `git clone` (don't use "Download ZIP" on the GitHub website: that has no version history and can't connect back to GitHub), choose "I already have an LLM Wiki" when installing Wiki Agent, and the computer organizes it from then on
-- **Computer to phone**: put the knowledge base in a private GitHub repo of your own (steps under "Let your phone organize it too" in the [Windows](Windows-Install-Guide.md) / [Mac](Mac-Install-Guide.md) install guide), choose "Yes, use a repo I have" in the app, and the cloud schedule organizes it from then on
+- **Computer to phone**: put the knowledge base in a private GitHub repo of your own (steps under "Let your phone organize it too" in the [Windows](Windows-Install-Guide.md) / [Mac](Mac-Install-Guide.md) install guide), choose "Yes, use a repo I have" in the app, and Claude on phone organizes it from then on
 - Originals such as PDFs and photos are not on GitHub and don't move over
 
 ## What does the knowledge base look like?

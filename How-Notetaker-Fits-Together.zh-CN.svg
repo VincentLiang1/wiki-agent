@@ -99,8 +99,8 @@
 <text x="466.0" y="465.0" class="lbl" text-anchor="start">电脑每分钟收件</text>
 <rect x="45.0" y="486" width="310" height="84" rx="12" class="card k3"/>
 <use href="#i-cloud" x="142.892" y="498.24" width="20" height="20" class="c3"/>
-<text x="166.9" y="514.0" class="t" text-anchor="start">云端 Claude</text>
-<text x="200.0" y="533.0" class="s" text-anchor="middle">你建的调度工作</text>
+<text x="166.9" y="514.0" class="t" text-anchor="start">手机 Claude</text>
+<text x="200.0" y="533.0" class="s" text-anchor="middle">你建的调度任务</text>
 <text x="200.0" y="552.0" class="s" text-anchor="middle">整理成笔记</text>
 <rect x="405.0" y="486" width="310" height="84" rx="12" class="card k3"/>
 <use href="#i-bot" x="442.632" y="507.74" width="20" height="20" class="c3"/>

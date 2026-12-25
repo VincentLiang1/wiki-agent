@@ -4,7 +4,7 @@
 
 **从手机上的会议助手 App 开始,加上会议助手电脑版,再由 Wiki Agent 串起来,最后做到 LLM Wiki 自动化。分三层,要多少装多少。**
 
-![会议助手全套服务架构:会议助手 App(内含移动版 Scribe2MD)与电脑版同步声纹、名单。第 3 层两条路选一条:移动知识库是手机按「送上 GitHub」,文件进 GitHub 的 _inbox/,云端 Claude 依你建的调度工作定时收件,写进你 GitHub 上的 LLM Wiki;电脑知识库是手机按「发送」或电脑版按「送至 LLM Wiki」,文件进云端硬盘的 _WikiBox,Wiki Agent + Scribe2MD 每分钟收件、转文字,写进你电脑上的 LLM Wiki。两边的 LLM Wiki 都从 GitHub 下载到会议助手 App 的阅读器里读、搜索](How-Notetaker-Fits-Together.zh-CN.svg)
+![会议助手全套服务架构:会议助手 App(内含移动版 Scribe2MD)与电脑版同步声纹、名单。第 3 层两条路选一条:移动知识库是手机按「送上 GitHub」,文件进 GitHub 的 _inbox/,手机 Claude 依你建的调度任务定时收件,写进你 GitHub 上的 LLM Wiki;电脑知识库是手机按「发送」或电脑版按「送至 LLM Wiki」,文件进云端硬盘的 _WikiBox,Wiki Agent + Scribe2MD 每分钟收件、转文字,写进你电脑上的 LLM Wiki。两边的 LLM Wiki 都从 GitHub 下载到会议助手 App 的阅读器里读、搜索](How-Notetaker-Fits-Together.zh-CN.svg)
 
 ## 第 1 层:只要手机
 
@@ -34,8 +34,8 @@
 ### 移动知识库:不用电脑(即将推出)
 
 - 录音、文档、照片在手机转成 md,送上你的 GitHub
-- 云端 Claude 定时收件,整理进你的 LLM Wiki
-- 原件放在云端:iPhone、iPad 用 iCloud 云盘,Android 用 Google 云端硬盘
+- Claude 定时收件,整理进你的 LLM Wiki
+- 原件备份在云端(可以关掉):iPhone、iPad 用 iCloud 云盘,Android 用 Google 云端硬盘
 
 要 GitHub 账号与 Claude 付费账号(Pro 以上)。收件文件夹是你 GitHub 上那个库里的 `_inbox/`。
 

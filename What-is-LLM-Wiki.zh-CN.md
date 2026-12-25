@@ -44,7 +44,7 @@ AI 读过很多网络上的公开资料,但**不知道你的事**:你们公司�
 
 | | 只用手机(建议) | 用我的电脑 |
 | --- | --- | --- |
-| 谁来整理 | 云端的 Claude,照你设的时间 | 你电脑上的 Wiki Agent,收到就整理 |
+| 谁来整理 | 手机 Claude,照你设的时间 | 你电脑上的 Wiki Agent,收到就整理 |
 | 要准备 | GitHub 账号(免费)、Claude 付费账号 | 一台常开的电脑、安装 Wiki Agent、Claude 付费账号 |
 | 知识库放哪里 | 你 GitHub 上的私人 repo | 你的电脑;也可以另外放上 GitHub |
 | 在手机上读 | 可以 | 要先把知识库放上 GitHub |
@@ -54,9 +54,9 @@ repo 就是 GitHub 上的一个文件夹,不用懂 Git,App 会帮你建好。Cla
 
 ### 只用手机
 
-1. 在 App 按「创建我的 Wiki › 只用手机」,照画面做 4 步:登录 GitHub、建 repo、在 Claude 建一个调度工作、试送一份范例
+1. 在 App 按「创建我的 Wiki › 只用手机」,照画面做 4 步:登录 GitHub、建 repo、在 Claude 建一个调度任务、试送一份范例
 2. 录音,或导入文档、照片;手机会先转成文字,再按「发送」
-3. 云端的 Claude 按调度时间收件,写成笔记。急的话可以到 claude.ai 按「立即运行」
+3. Claude 按调度时间收件,写成笔记。急的话可以到 claude.ai 按「立即运行」
 4. 在 App 的「LLM Wiki」读、搜索,下载过的没网络也能看
 
 ### 用电脑:要装 Wiki Agent
@@ -73,7 +73,7 @@ repo 就是 GitHub 上的一个文件夹,不用懂 Git,App 会帮你建好。Cla
 可以。笔记都是同一种文本文件,都在你手上;同一个知识库可以一下由手机整理、一下由电脑整理:
 
 - **手机换到电脑**:用 `git clone` 把 App 建的 repo 抓到电脑(不要用 GitHub 网页的「Download ZIP」:那样没有版本记录,接不回 GitHub),安装 Wiki Agent 时选「已经有 LLM Wiki」,之后由电脑整理
-- **电脑换到手机**:把知识库放上你自己的 GitHub 私人 repo(步骤在 [Windows](Windows-Install-Guide.zh-CN.md)／[Mac](Mac-Install-Guide.zh-CN.md) 安装说明的〈改成手机也能整理〉),App 选「有，用我已经有的 repo」,之后由云端定时任务整理
+- **电脑换到手机**:把知识库放上你自己的 GitHub 私人 repo(步骤在 [Windows](Windows-Install-Guide.zh-CN.md)／[Mac](Mac-Install-Guide.zh-CN.md) 安装说明的〈改成手机也能整理〉),App 选「有，用我已经有的 repo」,之后由手机 Claude 整理
 - PDF、照片这些原件不在 GitHub 上,不会跟着走
 
 ## 知识库长什么样子?
