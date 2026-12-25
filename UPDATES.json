@@ -1,5 +1,13 @@
 [
  {
+  "source": "caa657d",
+  "date": "2026-12-25",
+  "needs_human": false,
+  "zh-Hant": "- 只改說明文件:〈會議助手全套服務架構〉的「送上 GitHub」改成「送出」,跟 App 的按鈕一致。不必做任何事",
+  "zh-Hans": "- 只改说明文档:〈会议助手全套服务架构〉的「送上 GitHub」改成「发送」,跟 App 的按钮一致。不必做任何事",
+  "en": "- Documentation only: in How Notetaker Fits Together, \"Send to GitHub\" is now \"Send\", matching the button in the app. Nothing to do"
+ },
+ {
   "source": "224c0a9",
   "date": "2026-12-25",
   "needs_human": false,

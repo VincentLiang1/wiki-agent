@@ -4,7 +4,7 @@
 
 **Start with the Notetaker app on your phone, add Notetaker Desktop, and let Wiki Agent tie them together into an automated LLM Wiki. Three levels: install only as much as you need.**
 
-![How Notetaker Fits Together: the Notetaker app (which includes Scribe2MD Mobile) and Notetaker Desktop sync voiceprints and lists. Level 3 offers two paths, pick one. Mobile LLM Wiki: tap Send to GitHub on the phone, files go to _inbox/ on GitHub, and Claude on phone picks them up with a scheduled task you set up and writes linked pages into the LLM Wiki on your GitHub. Desktop LLM Wiki: tap Send on the phone or click Send to LLM Wiki in Notetaker Desktop, files go to the _WikiBox folder in a cloud drive, and Wiki Agent + Scribe2MD checks it every minute, transcribes, and writes linked pages into the LLM Wiki on your computer. Either LLM Wiki is downloaded from GitHub into the Reader in the Notetaker app, to read and search](How-Notetaker-Fits-Together.svg)
+![How Notetaker Fits Together: the Notetaker app (which includes Scribe2MD Mobile) and Notetaker Desktop sync voiceprints and lists. Level 3 offers two paths, pick one. Mobile LLM Wiki: tap Send on the phone, files go to _inbox/ on GitHub, and Claude on phone picks them up with a scheduled task you set up and writes linked pages into the LLM Wiki on your GitHub. Desktop LLM Wiki: tap Send on the phone or click Send to LLM Wiki in Notetaker Desktop, files go to the _WikiBox folder in a cloud drive, and Wiki Agent + Scribe2MD checks it every minute, transcribes, and writes linked pages into the LLM Wiki on your computer. Either LLM Wiki is downloaded from GitHub into the Reader in the Notetaker app, to read and search](How-Notetaker-Fits-Together.svg)
 
 ## Level 1: Phone only
 

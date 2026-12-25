@@ -66,7 +66,7 @@
 <text x="353.7" y="80.0" class="lbl" text-anchor="start">lists sync</text>
 <path d="M100 140 V266" class="line" marker-end="url(#a)"/>
 <use href="#i-send" x="108" y="194.68" width="14" height="14" class="cg"/>
-<text x="126" y="206" class="lbl" text-anchor="start">Tap Send to GitHub</text>
+<text x="126" y="206" class="lbl" text-anchor="start">Tap Send</text>
 <path d="M280 140 V176 H470 V266" class="line" marker-end="url(#a)"/>
 <use href="#i-send" x="290" y="156.68" width="14" height="14" class="cg"/>
 <text x="308" y="168" class="lbl" text-anchor="start">Tap Send</text>

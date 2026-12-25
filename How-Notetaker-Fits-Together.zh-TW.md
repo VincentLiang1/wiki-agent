@@ -4,7 +4,7 @@
 
 **從手機上的會議助手 App 開始,加上會議助手電腦版,再由 Wiki Agent 串起來,最後做到 LLM Wiki 自動化。分三層,要多少裝多少。**
 
-![會議助手全套服務架構:會議助手 App(內含行動版 Scribe2MD)與電腦版同步聲紋、名單。第 3 層兩條路選一條:行動知識庫是手機按「送上 GitHub」,檔案進 GitHub 的 _inbox/,手機 Claude 依你建的排程任務定時收件,寫進你 GitHub 上的 LLM Wiki;電腦知識庫是手機按「送出」或電腦版按「送至 LLM Wiki」,檔案進雲端硬碟的 _WikiBox,Wiki Agent + Scribe2MD 每分鐘收件、轉文字,寫進你電腦上的 LLM Wiki。兩邊的 LLM Wiki 都從 GitHub 下載到會議助手 App 的閱讀器裡讀、搜尋](How-Notetaker-Fits-Together.zh-TW.svg)
+![會議助手全套服務架構:會議助手 App(內含行動版 Scribe2MD)與電腦版同步聲紋、名單。第 3 層兩條路選一條:行動知識庫是手機按「送出」,檔案進 GitHub 的 _inbox/,手機 Claude 依你建的排程任務定時收件,寫進你 GitHub 上的 LLM Wiki;電腦知識庫是手機按「送出」或電腦版按「送至 LLM Wiki」,檔案進雲端硬碟的 _WikiBox,Wiki Agent + Scribe2MD 每分鐘收件、轉文字,寫進你電腦上的 LLM Wiki。兩邊的 LLM Wiki 都從 GitHub 下載到會議助手 App 的閱讀器裡讀、搜尋](How-Notetaker-Fits-Together.zh-TW.svg)
 
 ## 第 1 層:只要手機
 
