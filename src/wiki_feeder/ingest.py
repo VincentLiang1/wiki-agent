@@ -256,6 +256,9 @@ STOP_LEFTOVER = N_("留有沒 commit 的修改")
 # 攝入把既有的檔刪短一大截(或整個刪掉):頁面內容可能被誤刪,推上去之前要人看過。git 留得住、revert 救得回,
 # 但推上主線後 Windows 那邊就拉下去了。改由程式查:攝入的 claude 沒有 git diff 可用(--output= 能清空任意檔)
 STOP_SHRANK = N_("大量刪減既有內容")
+# 開頭看到沒驗證過的 commit,最舊那筆不到這麼多秒就先整輪略過、不 STOP:使用者在別的工作階段直接改 FWIKI,
+# commit 到 push 之間隔幾秒,剛好被每分鐘一輪的攝入撞見(12-10、12-25 兩次,共停三回)。§5.6
+UNVERIFIED_GRACE = 300
 SHRINK_MIN_LINES = 20      # 淨刪掉這麼多行以上
 SHRINK_MIN_RATIO = 0.3     # 而且佔原檔這個比例以上,才算「大量」:改寫段落是有刪有增,淨刪不多
 # 攝入動到公事庫的 tools/(make-handout 跑的就是 origin 上的那一版)或 .claude/(claude -p 在公事庫裡執行,
@@ -942,6 +945,21 @@ def unverified_commits(cfg: Config, rc: RepoConfig) -> list[str]:
     return git(rc.repo_dir, "log", "--format=%h %s", "HEAD", "--not", f"origin/{rc.branch}", mark).splitlines()
 
 
+def _just_committed(cfg: Config, unverified: dict[str, list[str]]) -> bool:
+    """這些沒驗證過的 commit 是不是都剛 commit 不久(UNVERIFIED_GRACE 之內):多半是有人正要推。
+
+    看最舊的那筆,不看 HEAD:擱著沒推的上面又疊一筆新的,仍然要停。時間在未來(時鐘調過)不算剛 commit——
+    否則會一直略過、攝入停擺而沒有人收到信。"""
+    now = time.time()
+    for rc in cfg.repos:
+        hashes = [line.split()[0] for line in unverified.get(rc.repo_dir.name, [])]
+        if hashes:
+            times = git(rc.repo_dir, "log", "--no-walk", "--format=%ct", *hashes).split()
+            if not all(0 <= now - int(t) < UNVERIFIED_GRACE for t in times):
+                return False
+    return True
+
+
 def diff_lines(rc: RepoConfig, before: str, after: str = "HEAD",
                skip: tuple[str, ...] = ()) -> tuple[int, int, list[str]]:
     """攝入前 HEAD 到現在:(增加行數, 刪除行數, 大量刪減的檔)。二進位檔不算行數。
@@ -1129,6 +1147,7 @@ def _stopped(cfg: Config, ledger: Ledger, report: IngestReport) -> bool:
     STOP 要真的停住等人:下一輪的補推會把 STOP 那輪沒驗證過的 commit 推上主線,同一筆也會再攝入一次
     (2026-10-05 審查實測)。上一輪當掉(資料庫鎖逾時、行程被砍)不會走到驗證,commit 可能已在本機,
     一樣的道理,這裡也轉成 STOP:分不出它做到哪,就交給人看。
+    剛 commit 不久的先略過這一輪(UNVERIFIED_GRACE):只寫 log,不寫停止檔、不列警示(列了就寄信)。
     """
     for sha, path in ledger.interrupted_ingests():
         _stop(cfg, ledger, sha, Path(path).name, L("STOP:上一輪攝入到一半中斷(當掉或被砍),"
@@ -1139,8 +1158,13 @@ def _stopped(cfg: Config, ledger: Ledger, report: IngestReport) -> bool:
     stopped = cfg.ingest_stop_path.exists()
     try:
         unverified = {} if stopped else {rc.repo_dir.name: c for rc in cfg.repos if (c := unverified_commits(cfg, rc))}
+        fresh = bool(unverified) and _just_committed(cfg, unverified)
     except IngestError as e:
         report.alerts.append(L("查不出本機哪些 commit 驗證過,這輪不補推也不攝入:{e}", e=e))
+        return True
+    if fresh and not cfg.ingest_stop_path.exists():
+        log.info(L("有剛 commit、還沒推的修改(多半是有人正在改知識庫),這輪先不攝入、不補推:%s"),
+                 L(";").join(f"{k} {v[-1]}" for k, v in unverified.items()))
         return True
     if unverified and not cfg.ingest_stop_path.exists():
         _stop(cfg, ledger, None, L("(補推)"),

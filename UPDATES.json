@@ -1,5 +1,13 @@
 [
  {
+  "source": "a3fc16b",
+  "date": "2026-12-25",
+  "needs_human": false,
+  "zh-Hant": "- Mac:手機會議助手 App(2.0.0 以上)備份在 iCloud 或 Google 雲端硬碟的 PDF、照片等原件,可以自動複製一份到電腦的原件資料夾;只複製,雲端那份不刪。要用的話重跑安裝,問「沿用這份(不重填)?」時回 n 重填,在「【手機的原件】」那一題回 y;沒看到這一題,是這台還找不到手機的原件資料夾。Windows 這一版還沒有\n- 每筆攝入的花費上限從 10 美元調到 12 美元:大檔案比較不會做到一半停下來。每一筆最多可能因此多花 2 美元,一般的檔案花費不變\n- 你(或別的程式)剛在知識庫 commit、還沒推的,程式先等 5 分鐘;過了還在才停下來找人\n- 〈什麼是 LLM Wiki〉的示範入口照 App 2.0.0 改成「設定 › 模式切換 › 什麼是 LLM Wiki › 看示範 LLM Wiki」\n- 不用手機原件的,不必做任何事",
+  "zh-Hans": "- Mac:手机会议助手 App(2.0.0 以上)备份在 iCloud 或 Google 云端硬盘的 PDF、照片等原件,可以自动复制一份到电脑的原件文件夹;只复制,云端那份不删。要用的话重跑安装,问「沿用这份(不重填)?」时回 n 重填,在「【手机的原件】」那一题回 y;没看到这一题,是这台还找不到手机的原件文件夹。Windows 这一版还没有\n- 每笔摄入的花费上限从 10 美元调到 12 美元:大文件比较不会做到一半停下来。每一笔最多可能因此多花 2 美元,一般的文件花费不变\n- 你(或别的程序)刚在知识库 commit、还没推的,程序先等 5 分钟;过了还在才停下来找人\n- 〈什么是 LLM Wiki〉的示范入口照 App 2.0.0 改成「设置 › 模式切换 › 什么是 LLM Wiki › 看示范 LLM Wiki」\n- 不用手机原件的,不必做任何事",
+  "en": "- Mac: originals such as PDFs and photos that the Notetaker phone app (2.0.0 or later) backs up to iCloud or Google Drive can now be copied automatically to the originals folder on your computer. It only copies; the cloud copies are never deleted. To use it, run setup again, answer n when asked whether to keep the existing settings, and answer y to \"[Originals from your phone]\". If you don't see that question, this Mac can't find the phone's originals folder yet. Not available on Windows in this version\n- The spending limit for ingesting one item goes from US$10 to US$12, so large files are less likely to stop halfway. A single item can therefore cost up to US$2 more; ordinary files cost the same as before\n- If you (or another program) have just committed to the wiki and not pushed yet, the program now waits 5 minutes before it stops and asks for help\n- What is an LLM Wiki?: the demo is now under Settings › Switch Mode › What is an LLM Wiki? › See the Demo LLM Wiki, as in app 2.0.0\n- If you don't use originals from a phone, there is nothing to do"
+ },
+ {
   "source": "080446d",
   "date": "2026-12-25",
   "needs_human": false,

@@ -164,7 +164,7 @@ From Notetaker app 2.0.0 (coming soon), the phone's cloud schedule can organize 
 
 1. Open Terminal and download the repo with `git clone https://github.com/<account>/<repo>.git` (for example into `~/LLMWiki/WIKI`). ⚠️ Don't use "Download ZIP" on the GitHub website: that has no version history and can't connect back to GitHub. The first time it asks for your GitHub user name and password: paste a GitHub personal access token as the password, and the Mac keeps it in Keychain
 2. When installing wiki-agent, answer y to "Do you already have an LLM Wiki" and paste the CLAUDE.md in that folder. The branch is read from GitHub's default branch, and the last step tries a push
-3. Originals such as PDFs and photos are not on GitHub and don't come down with it; new originals go in the originals folder next to the wiki
+3. Originals such as PDFs and photos are not on GitHub and don't come down with `git clone`. If backing up originals is turned on in the phone app, setup asks "[Originals from your phone] … Copy them to the originals folder on this computer too?" Answer **y** and they are copied automatically to the originals folder next to the wiki (copy only; the cloud copies are never deleted). On Android you choose the originals folder in the app, and the Mac needs Google Drive for desktop. If wiki-agent is already installed, run setup again and answer **n** when it asks whether to keep the existing settings
 
 ## Updating
 

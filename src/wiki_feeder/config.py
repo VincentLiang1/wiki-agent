@@ -186,7 +186,7 @@ class Config:
     smtp_host: str = "smtp.gmail.com"
     smtp_port: int = 465
     smtp_keychain_service: str = "wiki-feeder-smtp"
-    ingest_budget_usd: float = 10.0     # 探測:一則短筆記約 1 美元、22 輪;2026-10-07 使用者要求從 5 調大
+    ingest_budget_usd: float = 12.0     # 探測:一則短筆記約 1 美元、22 輪;使用者 2026-10-07 從 5 調到 10、12-25 調到 12
     ingest_timeout: float = 3600
     ingest_max_attempts: int = 3
     push_retries: int = 3
@@ -194,7 +194,7 @@ class Config:
     repair_repo: Path | None = None     # 開發目錄:修理的 clone 照它的 origin 建(修理不在這裡改,見 repair_clone)
     repair_max_per_day: int = 3
     repair_timeout: float = 3600
-    repair_budget_usd: float = 10.0
+    repair_budget_usd: float = 12.0     # 使用者 2026-12-25 跟攝入一起從 10 調到 12
     # Claude Code 換版時看門狗自動跑攝入權限實測(permprobe,§6.6;使用者 2026-11-23)。會花錢(一次約 US$0.01),
     # 只在使用者本人的設定(owner_mac.py)打開,朋友的預設關
     permprobe: bool = False

@@ -17,6 +17,7 @@ from .convert import convert
 from .ingest import FILE_TOOLS, GIT_TOOLS, PAGE_TOOLS, SHEET_TOOLS, SVG_TOOLS, WEB_TOOLS, IngestReport, ingest, post_summary
 from .i18n import L, detect, set_lang
 from .ledger import Ledger
+from .originals import sources
 from .osplat import WINDOWS, fill_missing_std_streams, hide_child_consoles
 
 
@@ -525,6 +526,17 @@ def _work(args, cfg: Config) -> int:
                 except OSError as e:
                     print(f"{d}\t{L('錯誤:')}{e}")
                     bad = True
+        # 手機的原件資料夾(§3.8)可能在另一個雲端硬碟:一樣趁安裝時讓系統問過權限,不然背景那一輪卡著等人按。
+        # 選做的功能:讀不到只印出來、不回 1(不然自動更新每次都退回);狀態不用「可讀」,免得頂替讀不到的收件匣
+        for src in sources(cfg) if args.dirs else ():
+            try:
+                os.listdir(src.root)
+                state = L("讀得到")
+            except FileNotFoundError:
+                state = L("還沒有(手機還沒備份過原件)")
+            except OSError as e:
+                state = f"{L('錯誤:')}{e}"
+            print(f"{L('手機的原件資料夾')} {src.root}\t{state}")
         if args.dirs and cfg.icloud_restart:
             # iCloud 定時重啟要讀 brctl status(也靠它叫醒 bird)。App 版第一次讀時系統把它算在 wiki-agent 頭上、
             # 跳視窗等人按(2026-10-23 實測:沒人按就一直卡著)——要趁安裝時問完,半夜碰到就每輪卡 60 秒

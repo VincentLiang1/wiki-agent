@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from wiki_feeder import collect as collect_mod
-from wiki_feeder import originals
+from wiki_feeder import mover, originals
 from wiki_feeder.config import Config, ConfigError
 
 GOOD = """
@@ -551,3 +551,76 @@ def test_only_originals_still_refuses_an_inbox_overlap(ocfg, monkeypatch):
     r = two_rounds(_only(c, {"originals"}))
     assert r.alerts and "重疊" in r.alerts[0] and not r.copied
     assert not (inbox / "raw" / "g").exists()
+
+
+# --- App 關掉「備份原件到 iCloud」:原件隨時可能沒有收據就消失(scribe2md-ios §11.10 (133),2026-12-25) ---
+
+@pytest.mark.parametrize("delete", [False, True])
+@pytest.mark.parametrize("when", ["listed", "hashing", "copying", "copied", "receipt", "unlink"])
+def test_source_deleted_by_the_app_at_any_step_is_quiet(ocfg, monkeypatch, when, delete):
+    """不警示、不留半個檔、下一輪不再重試;同一輪的其他原件照常複製。"""
+    c = replace(ocfg, orig_delete=delete)
+    rel, other = "合約/2026-12-25_090000_合約.pdf", "會議/2026-12-25_100000_會議.md"
+    src = put(c.orig_src, rel, b"x" * 1000)
+    put(c.orig_src, other, b"other")
+    originals.sync(c)
+
+    def vanish() -> None:
+        src.unlink(missing_ok=True)
+        if src.parent.is_dir():
+            src.parent.rmdir()               # App 連空掉的群組資料夾一起拿掉
+
+    real_scan, real_sha = originals.scan, originals.sha256_of
+    real_copy, real_add, real_unlink = mover.shutil.copy2, originals.Receipts.add, os.unlink
+    hashed: list[Path] = []
+
+    def scan(*a, **kw):
+        out = real_scan(*a, **kw)
+        if when == "listed":
+            vanish()
+        return out
+
+    def sha(path):
+        if path == src:
+            hashed.append(path)
+            if when == "hashing" or (when == "copied" and len(hashed) == 2):
+                vanish()
+        return real_sha(path)
+
+    def copy2(a, b, **kw):
+        if a == src and when == "copying":
+            Path(b).write_bytes(b"x" * 500)  # 複製到一半
+            vanish()
+            raise FileNotFoundError(2, "No such file or directory", str(a))
+        return real_copy(a, b, **kw)
+
+    def add(self, *a):
+        real_add(self, *a)
+        if when == "receipt" and a[0] == rel:
+            vanish()
+
+    def unlink(path, *a, **kw):
+        if path == src and when == "unlink" and src.exists():
+            real_unlink(src)
+        return real_unlink(path, *a, **kw)
+
+    monkeypatch.setattr(originals, "scan", scan)
+    monkeypatch.setattr(originals, "sha256_of", sha)
+    monkeypatch.setattr(mover.shutil, "copy2", copy2)
+    monkeypatch.setattr(originals.Receipts, "add", add)
+    monkeypatch.setattr(originals.os, "unlink", unlink)
+    r = originals.sync(c)
+    assert r.alerts == [] and r.waiting == [] and other in r.copied
+    monkeypatch.undo()
+
+    got = c.orig_dest / rel
+    if when in ("listed", "hashing", "copying"):
+        assert not got.exists()
+    else:
+        assert got.read_bytes() == b"x" * 1000
+    assert not list(c.orig_dest.rglob("*.partial"))
+    if src.exists():                          # 只複製模式走不到刪除那幾步:現在才刪
+        vanish()
+    again = originals.sync(c)
+    assert again == originals.OrigReport(same=again.same) and rel not in again.same
+    assert got.exists() == (when not in ("listed", "hashing", "copying"))   # 已複製到本機的不跟著刪

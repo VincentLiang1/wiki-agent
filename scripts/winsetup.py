@@ -94,6 +94,10 @@ def render_config(a: dict) -> str:
             lines.append(f"{k} = {toml_path(a[k])}")
     if a.get("scribe_sync"):
         lines += ["", "[scribe2md]", f"sync_dir = {toml_path(a['scribe_sync'])}"]
+    if a.get("originals"):
+        # 絕不寫 delete:朋友雲端那份可能是唯一的備份,只複製(spec §3.8)
+        kind, src = a["originals"]
+        lines += ["", "[originals]", f"{kind} = {toml_path(src)}", f"raw = {toml_path(a['raw'])}"]
     # 系統資料夾名照原件資料夾現況(config.folder_names):ask_wiki 已經照它建好待處理資料夾,這裡再看一次結果相同
     names = a.get("folders") or folder_names(Path(a["raw"]))
     lines += ["", "[wiki]", f"dir = {toml_path(a['wiki'])}", f"raw = {toml_path(a['raw'])}",
@@ -517,6 +521,47 @@ def ask_scribe_sync(a: dict) -> str:
     if not p.is_dir() and yes(L("  {path} 還沒有,要建立嗎?", path=p)):
         p.mkdir()
     return str(p)
+
+
+def find_app_originals(clouds: dict[str, Path | None]) -> tuple[str, Path] | None:
+    """手機會議助手 App 的原件資料夾在這台電腦上的位置:(設定檔的鍵, 路徑);沒看到回 None。
+    iPhone 在 App 自己的 iCloud 容器(Mac 上與 iCloud 雲碟並排);自選資料夾的與 Android 可能是雲端硬碟最上層的 LLM_Wiki/Raw_Sources。
+    只給 Mac 用:iCloud for Windows 上容器在哪、佔位檔請不請得下來都沒實測過(2026-12-25),Windows 的安裝先不問。"""
+    tail = Path("LLM_Wiki") / "Raw_Sources"
+    cands: list[tuple[str, Path]] = []
+    if (ic := clouds.get("icloud")) is not None:
+        cands += [("icloud", ic.parent / APP_ICLOUD / "Documents" / tail), ("icloud", ic / tail)]
+    if (gd := clouds.get("gdrive")) is not None:
+        cands.append(("gdrive", gd / tail))
+    return next(((k, p) for k, p in cands if p.is_dir()), None)
+
+
+def ask_originals(a: dict, clouds: dict[str, Path | None]) -> tuple[str, str] | None:
+    """(選做)手機「行動知識庫」備份在雲端的原件,也複製一份到這台電腦的原件資料夾(設定檔 [originals],spec §3.8)。
+    只有用得到的人才問:在這台電腦上看到 App 的原件資料夾,或知識庫接了 GitHub(手機也在整理)。只複製,不刪雲端那份。"""
+    found = find_app_originals(clouds)
+    if found is None and not shared_branch(Path(a["wiki"])):
+        return None
+    if not yes(L("【手機的原件】手機會議助手備份在雲端硬碟的 PDF、照片等原件,要也複製一份到這台電腦的原件資料夾嗎?"
+                 "(只複製,不會刪掉雲端那份)"), default=found is not None):
+        return None
+    guarded = [Path(a[k]) for k in INBOX_KINDS if a.get(k)] + [Path(a["wiki"]), Path(a["raw"])]
+    if a.get("scribe_sync"):
+        guarded.append(Path(a["scribe_sync"]))
+    while True:
+        v = pick(L("  手機的原件資料夾(手機預設是 LLM_Wiki 裡的 Raw_Sources)"), True, str(found[1]) if found else "")
+        if not v:
+            say(L("  先不複製:之後要的話,重跑安裝、不要沿用原本的設定"))
+            return None
+        p = Path(v)
+        if not p.is_dir():
+            say(L("  找不到 {path},請再確認", path=p))
+        elif (hit := overlapping(p, guarded)) is not None:
+            say(L("  {path} 跟 {hit} 重疊,請換一個", path=p, hit=hit))
+        else:
+            break
+    gd = clouds.get("gdrive")
+    return ("gdrive" if gd is not None and p.is_relative_to(gd) else "icloud"), str(p)
 
 
 # 知識庫還沒建:程式直接寫入固定的 CLAUDE.md 與 Wiki_Pages/index.md(wikitemplate.py,使用者 2026-12-24;

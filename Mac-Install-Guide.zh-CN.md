@@ -162,7 +162,7 @@ Claude 会改正页面,同时把这条记进知识库的名词校正表(`memory/
 
 1. 打开终端,用 `git clone https://github.com/<账号>/<repo>.git` 把 repo 下载到电脑(例如放成 `~/LLMWiki/WIKI`)。⚠️ 不要用 GitHub 网页的「Download ZIP」:那样没有版本记录,接不回 GitHub。第一次会问 GitHub 账号与密码:密码栏贴 GitHub 的令牌(personal access token),Mac 会记在钥匙串
 2. 安装 wiki-agent 时,问「你已经有 LLM Wiki 了吗」回答 y、粘贴那个文件夹里的 CLAUDE.md。分支照 GitHub 的默认分支自己读,最后一步会试推
-3. PDF、照片这些原件不在 GitHub 上,不会跟着下来;之后新的原件放在知识库旁边的原件文件夹
+3. PDF、照片这些原件不在 GitHub 上,不会跟着 `git clone` 下来。手机有打开「备份原件」的话,安装时会问「【手机的原件】…要也拷贝一份到这台电脑的原件文件夹吗?」,回 **y**,之后自动复制到知识库旁边的原件文件夹(只复制,云端那份不删)。Android 的原件文件夹是在 App 里自己选的,Mac 要先装「Google 云端硬盘电脑版」。已经装好的,再跑一次安装,问「沿用这份(不重填)?」时回 **n** 重填
 
 ## 更新
 

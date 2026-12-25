@@ -25,7 +25,7 @@ LLM Wiki 是 AI 專家 Andrej Karpathy(前 Tesla AI 總監、OpenAI 創始成員
 
 資料越多、問得越多,知識庫就越完整,這就是它說的「知識會複利」。
 
-**想先看成品?**會議助手 App 裡有一份「示範 LLM Wiki」,不用登入就能看(設定 › 模式切換 › 看示範 LLM Wiki)。
+**想先看成品?**會議助手 App 裡有一份「示範 LLM Wiki」,不用登入就能看(設定 › 模式切換 › 什麼是 LLM Wiki › 看示範 LLM Wiki)。
 
 ## 跟平常直接問 AI 有什麼不同?
 

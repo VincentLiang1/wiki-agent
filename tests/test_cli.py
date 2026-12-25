@@ -148,6 +148,33 @@ def test_list_dirs_tries_the_knowledge_base_and_originals_folder(cfg, capsys, tm
     assert len(capsys.readouterr().out.splitlines()) == 2                      # 沒帶 --dirs 照舊(launchd.py 比對它)
 
 
+def test_list_dirs_tries_the_phone_originals_folder(cfg, capsys, tmp_path, monkeypatch):
+    """手機的原件資料夾可能在另一個雲端硬碟:安裝時就要讀一次讓系統問權限。讀不到、還沒有都不算試讀失敗(自動更新會退回),
+    也不可印「可讀」(macsched.check 數「可讀」的行數,會頂替讀不到的收件匣)。"""
+    from wiki_feeder import cli
+
+    src = tmp_path / "phone" / "Raw_Sources"
+    c = replace(cfg, orig_src=src, orig_dest=tmp_path / "R")
+
+    def last() -> str:
+        assert main(["collect", "--list", "--dirs"], cfg=c) == 0
+        return next(x for x in capsys.readouterr().out.splitlines() if str(src) in x)
+
+    assert "\t還沒有" in last()
+    src.mkdir(parents=True)
+    assert last().endswith("\t讀得到")
+    real = cli.os.listdir
+
+    def denied(d):
+        if d == src:
+            raise PermissionError(1, "Operation not permitted", str(d))
+        return real(d)
+
+    monkeypatch.setattr(cli.os, "listdir", denied)
+    assert "\t錯誤:" in last()
+    assert main(["collect", "--list"], cfg=c) == 0 and str(src) not in capsys.readouterr().out
+
+
 def test_list_dirs_reads_icloud_sync_status_when_restart_is_on(cfg, capsys, monkeypatch):
     """App 版第一次讀 brctl status 時系統跳視窗等人按(2026-10-23 實測):安裝時的背景試讀就要讀一次,讀到才算過。"""
     from wiki_feeder import watchdog

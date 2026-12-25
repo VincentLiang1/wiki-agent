@@ -7,6 +7,7 @@ import logging
 import shlex
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -17,7 +18,7 @@ from conftest import git
 from wiki_feeder.collect import collect
 from wiki_feeder.config import RepoConfig
 from wiki_feeder.convert import convert
-from wiki_feeder.ingest import (FINISHABLE, STOP_GUARDED, STOP_SHRANK, IngestReport, diff_lines, ingest,
+from wiki_feeder.ingest import (FINISHABLE, STOP_GUARDED, STOP_SHRANK, UNVERIFIED_GRACE, IngestReport, diff_lines, ingest,
                                 render_summary)
 from wiki_feeder.ledger import Ledger
 from wiki_feeder.osplat import WINDOWS
@@ -1704,7 +1705,7 @@ def test_commit_without_report_alerts_and_logs_why(env, monkeypatch, caplog):
     assert Path(o.raw_path) == env["fraw"] / "_待處理" / "n.txt"
     assert any("n.txt:攝入有 commit 但 claude 沒交回報(error_max_budget_usd)" in a for a in rep.alerts)
     # 花完預算的要寫花了多少、上限多少:使用者要決定上限要不要調(2026-10-30)
-    assert any("這筆花了 US$5.03、撞上每筆的預算上限 US$10" in a for a in rep.alerts), rep.alerts
+    assert any("這筆花了 US$5.03、撞上每筆的預算上限 US$12" in a for a in rep.alerts), rep.alerts
     assert "攝入 n.txt:claude 結束(error_max_budget_usd、is_error),花費 US$5.03、61 輪、497 秒,沒有結構化回報" \
         in caplog.text
     assert not any("群組「」" in n for n in o.notes)
@@ -1855,17 +1856,52 @@ def test_crash_before_any_commit_is_not_left_stuck_silently(env, monkeypatch):
     assert [o.status for o in ingest(c).outcomes] == ["done"]
 
 
-def test_unverified_local_commit_is_not_pushed_by_catch_up(env):
+def test_unverified_local_commit_is_not_pushed_by_catch_up(env, monkeypatch):
     """本機有一個不是攝入驗證過的 commit(當掉時處理紀錄也沒寫成、或有人在這台直接 commit):補推不可推它。"""
     c = env["cfg"]
-    (env["fwiki"] / "Wiki_Pages" / "手動.md").write_text("# 手動\n", encoding="utf-8")
-    git("add", "-A", cwd=env["fwiki"])
-    git("commit", "-q", "-m", "manual", cwd=env["fwiki"])
+    _manual_commit(env, monkeypatch, "manual", ago=UNVERIFIED_GRACE + 60)
 
     r = ingest(c)
 
-    assert any("resume" in a for a in r.alerts)
+    assert c.ingest_stop_path.exists() and any("resume" in a for a in r.alerts)
     assert _remote_log(env["f_remote"]) == ["init"]
+
+
+def _manual_commit(env, monkeypatch, name, ago):
+    """有人在這台直接 commit(ago 秒之前,負數是未來)。"""
+    (env["fwiki"] / "Wiki_Pages" / f"{name}.md").write_text(f"# {name}\n", encoding="utf-8")
+    git("add", "-A", cwd=env["fwiki"])
+    with monkeypatch.context() as m:
+        m.setenv("GIT_COMMITTER_DATE", f"@{int(time.time() - ago)} +0000")
+        git("commit", "-q", "-m", name, cwd=env["fwiki"])
+
+
+def test_commit_about_to_be_pushed_skips_the_round_without_stopping(env, monkeypatch):
+    """2026-12-25 實例:使用者在別的工作階段改 FWIKI,commit 完兩秒被這一輪撞見、三秒後就推上去了,攝入卻停到人
+    resume,寄了三封信。剛 commit 的先略過這一輪:不推、不攝入、不記已驗證、不寄信;推走之後自己恢復。"""
+    c = env["cfg"]
+    _feed(env, "w.txt", b"www")
+    marked = c.verified_heads_path.read_bytes() if c.verified_heads_path.exists() else None
+    _manual_commit(env, monkeypatch, "manual", ago=0)
+
+    r = ingest(c)
+
+    assert not c.ingest_stop_path.exists() and r.alerts == [] and r.outcomes == []
+    assert _remote_log(env["f_remote"]) == ["init"] and _calls(env, "claude.jsonl") == []
+    assert (c.verified_heads_path.read_bytes() if c.verified_heads_path.exists() else None) == marked
+
+    git("push", "-q", "origin", "HEAD", cwd=env["fwiki"])
+    (o,) = ingest(c).outcomes
+    assert o.status == "done"
+
+
+@pytest.mark.parametrize("ages", [(UNVERIFIED_GRACE + 60, 0), (-3600,)], ids=["舊的上面又疊新的", "時間在未來"])
+def test_grace_does_not_hide_commits_that_stay(env, monkeypatch, ages):
+    """擱著沒推的上面又疊一筆新的、或時鐘調過 commit 時間在未來:照樣 STOP,不可一直安靜略過。"""
+    for i, ago in enumerate(ages):
+        _manual_commit(env, monkeypatch, f"manual{i}", ago=ago)
+    ingest(env["cfg"])
+    assert env["cfg"].ingest_stop_path.exists()
 
 
 def test_original_goes_where_repo_rules_say(env, monkeypatch):
@@ -2071,6 +2107,7 @@ def test_crash_right_after_claude_returns_stops_and_never_reingests(env, monkeyp
     monkeypatch.undo()
     monkeypatch.setenv("FAKE_CLAUDE_ARGS", str(env["tmp"] / "claude.jsonl"))
     ingest(c)
+    assert c.ingest_stop_path.exists()     # 中斷的馬上停,不適用「剛 commit 先略過」的寬限(§5.6)
     resume(c)
     ingest(c)
     assert len(_calls(env, "claude.jsonl")) == 1                   # 沒有再攝入一次

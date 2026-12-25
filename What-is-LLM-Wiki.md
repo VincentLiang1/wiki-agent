@@ -25,7 +25,7 @@ You just add material, and the AI will:
 
 The more you add and the more you ask, the more complete the knowledge base becomes. This is what he calls "knowledge that compounds."
 
-**Want to see a finished one first?** The Notetaker app includes a Demo LLM Wiki you can open without signing in (Settings › Switch Mode › See the Demo LLM Wiki).
+**Want to see a finished one first?** The Notetaker app includes a Demo LLM Wiki you can open without signing in (Settings › Switch Mode › What is an LLM Wiki? › See the Demo LLM Wiki).
 
 ## How is this different from just asking an AI?
 

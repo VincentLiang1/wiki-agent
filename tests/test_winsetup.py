@@ -535,3 +535,59 @@ def test_scribe_sync_with_only_a_google_drive_inbox(tmp_path, monkeypatch):
     answers = iter(["y", str(gd / "_WikiBox" / "s"), "", ""])
     monkeypatch.setattr("builtins.input", lambda p="": next(answers))
     assert m.ask_scribe_sync(a) == str(gd / m.SCRIBE_SYNC_DIR)
+
+
+def test_phone_originals_are_only_asked_when_they_can_be_there(tmp_path, monkeypatch):
+    """看不到 App 的原件資料夾、知識庫也沒接 GitHub 的朋友,不多問一題;看得到就預設要,路徑也帶好。"""
+    m = _mod()
+    drive = tmp_path / "Mobile Documents" / "com~apple~CloudDocs"
+    drive.mkdir(parents=True)
+    clouds = {"icloud": drive, "onedrive": None, "gdrive": None}
+    a = {"icloud": str(drive / "_WikiBox"), "wiki": str(tmp_path / "W"), "raw": str(tmp_path / "R")}
+    monkeypatch.setattr("builtins.input", lambda p="": pytest.fail(f"不該問:{p}"))
+    assert m.ask_originals(a, clouds) is None
+
+    monkeypatch.setattr("builtins.input", lambda p="": "")
+    monkeypatch.setattr(m, "shared_branch", lambda w: "main")            # 接 GitHub:問,但看不到資料夾就預設不要
+    assert m.ask_originals(a, clouds) is None
+    monkeypatch.setattr(m, "shared_branch", lambda w: None)
+    src = tmp_path / "Mobile Documents" / m.APP_ICLOUD / "Documents" / "LLM_Wiki" / "Raw_Sources"
+    src.mkdir(parents=True)
+    assert m.ask_originals(a, clouds) == ("icloud", str(src))
+
+
+@pytest.mark.parametrize("kind", ["icloud", "gdrive"])
+def test_phone_originals_at_the_top_of_a_cloud_drive_are_found_too(tmp_path, kind):
+    """手機自選資料夾時,常見的是雲端硬碟最上層的 LLM_Wiki/Raw_Sources。"""
+    m = _mod()
+    src = tmp_path / "drive" / "LLM_Wiki" / "Raw_Sources"
+    src.mkdir(parents=True)
+    assert m.find_app_originals({"icloud": None, "gdrive": None, kind: tmp_path / "drive"}) == (kind, src)
+
+
+def test_phone_originals_folder_must_exist_and_not_overlap(tmp_path, monkeypatch):
+    """Android 的原件資料夾是自己選的:Drive 裡的記成 gdrive(下載佔位檔的方式不同);不存在、跟收件匣重疊就重問。"""
+    m = _mod()
+    gd = tmp_path / "My Drive"
+    mine = gd / "my originals"
+    mine.mkdir(parents=True)
+    (gd / "_WikiBox").mkdir()
+    a = {"gdrive": str(gd / "_WikiBox"), "wiki": str(tmp_path / "W"), "raw": str(tmp_path / "R")}
+    monkeypatch.setattr(m, "shared_branch", lambda w: "main")
+    answers = iter(["y", str(gd / "nowhere"), str(gd), str(gd / "_WikiBox"), str(mine)])
+    monkeypatch.setattr("builtins.input", lambda p="": next(answers))
+    assert m.ask_originals(a, {"icloud": None, "gdrive": gd}) == ("gdrive", str(mine))
+    assert next(answers, None) is None
+
+
+@pytest.mark.parametrize("kind", ["icloud", "gdrive"])
+def test_phone_originals_config_only_copies_and_never_deletes(tmp_path, kind):
+    """寫出來的設定程式讀得了、只複製:朋友雲端那份可能是唯一的備份。"""
+    m = _mod()
+    src = r"C:\Users\阿明\雲端\LLM_Wiki\Raw_Sources"
+    text = m.render_config({**ANSWERS, "originals": (kind, src)})
+    cfg = m.write_config(text, tmp_path)
+    assert (cfg.orig_src if kind == "icloud" else cfg.orig_gdrive_src) == Path(src)
+    assert (cfg.orig_gdrive_src if kind == "icloud" else cfg.orig_src) is None
+    assert cfg.orig_dest == Path(ANSWERS["raw"]) and cfg.orig_delete is False
+    assert "[originals]" not in m.render_config({**ANSWERS, "originals": None})
