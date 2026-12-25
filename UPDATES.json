@@ -1,5 +1,13 @@
 [
  {
+  "source": "7ee1d10",
+  "date": "2026-12-26",
+  "needs_human": false,
+  "zh-Hant": "- 只改安裝說明〈改成手機也能整理:把知識庫放上 GitHub〉:改成先推上 GitHub、成功了才換網址,推送失敗時什麼都不用還原。程式沒有變化;已經放上 GitHub 的不必重做",
+  "zh-Hans": "- 只改安装说明〈改成手机也能整理:把知识库放上 GitHub〉:改成先推上 GitHub、成功了才换网址,推送失败时什么都不用还原。程序没有变化;已经放上 GitHub 的不必重做",
+  "en": "- Installation guide only, section \"Let your phone organize it too: put the wiki on GitHub\": you now push to GitHub first and change the address only after that succeeds, so there is nothing to undo if the push fails. The program itself has not changed; if your wiki is already on GitHub, there is nothing to redo"
+ },
+ {
   "source": "ef492b5",
   "date": "2026-12-25",
   "needs_human": false,

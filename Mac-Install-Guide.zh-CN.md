@@ -142,12 +142,12 @@ Claude 会改正页面,同时把这条记进知识库的名词校正表(`memory/
 会议助手 App 2.0.0 以上(即将推出)可以改由手机 Claude 定时整理同一个知识库,不用一直开着这台电脑。做法是把知识库放上你自己的 GitHub 私人 repo:
 
 1. 到 GitHub 网页建一个**空的私人 repo**(**不要**勾 README、.gitignore、授权,不然 repo 一开始就有内容,推不上去)
-2. 打开终端,到知识库文件夹(例如 `~/LLMWiki/WIKI`;用你自己的位置),依序输入(`<账号>`、`<repo>` 换成你的):
+2. 打开终端,到知识库文件夹(例如 `~/LLMWiki/WIKI`;用你自己的位置),依序输入,**`git push` 成功了才输入最后一行**(`<账号>`、`<repo>` 换成你的):
 
    ```
    cd ~/LLMWiki/WIKI
+   git push https://github.com/<账号>/<repo>.git refs/remotes/origin/master:refs/heads/master
    git remote set-url origin https://github.com/<账号>/<repo>.git
-   git push -u origin master
    ```
 
    第一次会问 GitHub 账号与密码:密码栏贴 GitHub 的令牌(personal access token),Mac 会记在钥匙串。⚠️ 要用这台电脑平常登录的账号做:背景定时任务也是用这个账号推
@@ -155,7 +155,7 @@ Claude 会改正页面,同时把这条记进知识库的名词校正表(`memory/
 4. 手机 App 选「有，用我已经有的 repo」,选刚才那个 repo
 
 - 换过去之后,这台电脑照样可以继续自动整理(每次推之前会先跟上 GitHub 上的新内容);不想让电脑整理了,照下面「移除」停掉定时任务
-- 程序原本留在 `wiki-origin.git` 的本机备份不会被删,也不必删;推送失败时什么都没变,把网址改回来(`git remote set-url origin` 接原本那个 `wiki-origin.git` 的位置)就还原
+- 程序原本留在 `wiki-origin.git` 的本机备份不会被删,也不必删;`git push` 失败时什么都没变,不用还原,排除问题后再输入一次就好
 - PDF、照片、录音这些原件在 `Raw_Sources`,不在 GitHub 上,不会跟着过去
 
 ### 反过来:手机那边在整理的库,改由这台电脑整理
