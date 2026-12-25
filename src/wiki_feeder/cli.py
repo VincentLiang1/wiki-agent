@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import logging
 import os
@@ -535,7 +536,8 @@ def _work(args, cfg: Config) -> int:
             except FileNotFoundError:
                 state = L("還沒有(手機還沒備份過原件)")
             except OSError as e:
-                state = f"{L('錯誤:')}{e}"
+                # 手機剛備份、資料夾本身還沒下載:同步那一輪會自己要求下載,不是錯誤
+                state = L("還在從雲端下載") if e.errno == errno.EDEADLK else f"{L('錯誤:')}{e}"
             print(f"{L('手機的原件資料夾')} {src.root}\t{state}")
         if args.dirs and cfg.icloud_restart:
             # iCloud 定時重啟要讀 brctl status(也靠它叫醒 bird)。App 版第一次讀時系統把它算在 wiki-agent 頭上、

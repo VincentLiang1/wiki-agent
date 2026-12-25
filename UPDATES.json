@@ -1,5 +1,13 @@
 [
  {
+  "source": "ef492b5",
+  "date": "2026-12-25",
+  "needs_human": false,
+  "zh-Hant": "- Mac:修正手機第一次備份原件、或新增一個主題資料夾時,電腦可能讀不到、寄出「讀不了」警示、原件遲遲沒有複製過來的問題。現在會自己要求雲端硬碟下載,連續約 10 分鐘都下載不下來才寄信。原件沒有遺失,更新後會自己補複製\n- 沒有開啟「手機的原件」的,不受影響,不必做任何事",
+  "zh-Hans": "- Mac:修正手机第一次备份原件、或新增一个主题文件夹时,电脑可能读不到、寄出「读不了」警示、原件迟迟没有拷贝过来的问题。现在会自己要求云端硬盘下载,连续约 10 分钟都下载不下来才寄信。原件没有丢失,更新后会自己补拷贝\n- 没有开启「手机的原件」的,不受影响,不必做任何事",
+  "en": "- Mac: fixed a problem where, after the phone backed up originals for the first time or added a new topic folder, the computer could fail to read the folder, send a \"can't read\" alert, and not copy the originals. It now asks the cloud drive to download the folder by itself and only emails you if that still hasn't worked after about 10 minutes. No originals were lost; they are copied automatically after the update\n- If you haven't turned on \"Originals from your phone\", you are not affected and there is nothing to do"
+ },
+ {
   "source": "caa657d",
   "date": "2026-12-25",
   "needs_human": false,

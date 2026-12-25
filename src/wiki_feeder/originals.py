@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import datetime
+import errno
 import json
 import logging
 import os
@@ -44,6 +45,7 @@ RECEIPT = "_moved.jsonl"          # App 讀它標「已移到電腦」(iOS §11.
 STATE_FILE = "originals.json"
 STATE_VERSION = 3                 # 2:狀態照來源分開(加了 Google 雲端硬碟);3:記另存的檔名 `to`
 MAX_SUFFIX = 99                   # 同名不同內容最多另存到 _99,再多就停下來寄信
+BUSY_ROUNDS = 10                  # 資料夾還是佔位、連續幾輪都下載不下來才寄信(一輪約一分鐘)
 BEAT_EVERY = 10                   # 心跳最多每 10 秒一次:每個檔都跳的話,上千個檔每輪就是上千次讀寫
 ICLOUD, GDRIVE = N_("iCloud"), N_("Google 雲端硬碟")
 
@@ -236,6 +238,28 @@ def _request_download(path: Path, src: Source) -> None:
     request_download(path, src.read_download, L("原件同步"))
 
 
+def _dataless_dir(src: Source) -> Path | None:
+    """原件資料夾(或它上面某一層)本身還是佔位、列不出來 → 要請雲端下載的那一層;讀得到、還沒有都回 None。
+
+    手機第一次備份原件,Mac 先收到的是沒有內容的資料夾;launchd 底下的行程不准展開它,列目錄、甚至看它底下的路徑都回
+    EDEADLK「Resource deadlock avoided」(2026-12-25 使用者的手機第一次備份就碰到,每輪都讀不了、寄了兩封警示)。"""
+    p = src.root
+    while True:
+        try:
+            with os.scandir(p):
+                return None
+        except OSError as e:
+            if e.errno != errno.EDEADLK:
+                return None
+        try:
+            os.stat(p)
+            return p            # 看得到它、只是列不出來:就是這一層
+        except OSError as e:
+            if e.errno != errno.EDEADLK or p.parent == p:
+                return p
+        p = p.parent            # 連看都看不到:上面那一層也還是佔位
+
+
 def conflict_alert(rel: str, where: str) -> str:
     # 警示以全文去重、一天一封:只放相對路徑與來源,不放每輪會變的東西
     return L("原件同步:{rel} 在本機原件資料夾已有內容不同的同名檔,不覆蓋、{where} 那份留著;請比對後自己決定留哪份",
@@ -252,13 +276,29 @@ def sync(cfg: Config, beat: Callable[[], None] | None = None) -> OrigReport:
         log.warning(why)
         rep.alerts.append(why)
         return rep
-    live = [s for s in srcs if s.root.is_dir()]   # App 還沒送過原件(或沒打開這個模式):資料夾還沒有,安靜略過
+    st = _load_state(cfg)
+    old_busy, busy = st.get("busy") or {}, {}
+    live = []
+    for s in srcs:
+        waiting = _dataless_dir(s)
+        if waiting is not None:
+            log.info(L("原件同步:資料夾 %s 還在雲端、內容沒下載,已要求下載,這輪先不做"), waiting)
+            _request_download(waiting, s)
+            rep.waiting.append(str(waiting))
+            n = busy[str(s.root)] = old_busy.get(str(s.root), 0) + 1
+            if n >= BUSY_ROUNDS:
+                rep.alerts.append(L("原件同步:{where} 原件資料夾 {src} 一直下載不下來,請在 Finder 打開它看看",
+                                    where=s.where, src=s.root))
+        elif s.root.is_dir():      # App 還沒送過原件(或沒打開這個模式):資料夾還沒有,安靜略過
+            live.append(s)
+    if busy != old_busy:
+        st["busy"] = busy
+        _save_state(cfg, st)
     if not live:
         return rep
     if not dest.is_dir():
         rep.alerts.append(L("原件同步:本機原件資料夾 {dest} 不存在,先不同步", dest=dest))
         return rep
-    st = _load_state(cfg)
     for s in live:
         st["sources"][str(s.root)] = _sync_source(cfg, s, dest, st["sources"].get(str(s.root)) or {}, rep, beat)
     keep = {str(s.root) for s in srcs}
@@ -280,6 +320,8 @@ def _sync_source(cfg: Config, src: Source, dest: Path, files: dict, rep: OrigRep
             return files
         log.warning(L("原件同步:資料夾 %s 這輪列不出來,下一輪再試:%s"), e.filename, e.strerror or e)
         rep.waiting.append(str(e.filename))
+        if e.errno == errno.EDEADLK and e.filename is not None:
+            _request_download(Path(e.filename), src)     # 群組資料夾本身還是佔位:不請它下載就永遠列不出來
     for p in stubs:
         _request_download(p, src)
     receipts = Receipts(src.root / RECEIPT)

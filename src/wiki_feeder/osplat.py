@@ -219,7 +219,9 @@ def download_cmd(path: str, windows: bool = WINDOWS) -> list[str]:
 # 每輪「要求下載」都靜靜失敗,Claude 手動 head 一下才收走(用 launchctl submit 重現與驗證過)
 _MATERIALIZE = ("import ctypes,sys\n"
                 "if ctypes.CDLL(None).setiopolicy_np(3,0,2): sys.exit('setiopolicy_np failed')\n"
-                "open(sys.argv[1],'rb').read(1)")
+                "import os\n"
+                "p = sys.argv[1]\n"
+                "os.listdir(p) if os.path.isdir(p) else open(p,'rb').read(1)")      # 資料夾本身也可能是佔位
 
 
 def read_to_download_cmd(path: str, windows: bool = WINDOWS) -> list[str] | None:

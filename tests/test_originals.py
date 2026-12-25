@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import datetime
+import errno
 import hashlib
 import json
 import os
@@ -624,3 +625,68 @@ def test_source_deleted_by_the_app_at_any_step_is_quiet(ocfg, monkeypatch, when,
     again = originals.sync(c)
     assert again == originals.OrigReport(same=again.same) and rel not in again.same
     assert got.exists() == (when not in ("listed", "hashing", "copying"))   # 已複製到本機的不跟著刪
+
+
+# --- 資料夾本身還是佔位(手機第一次備份,2026-12-25 使用者碰到) ---
+
+def _dataless(monkeypatch, *dirs: Path) -> list[Path]:
+    """launchd 底下的佔位資料夾:列目錄、看它底下的路徑都回 EDEADLK;看它自己可以。"""
+    locked = list(dirs)
+
+    def check(p, listing: bool) -> None:
+        if isinstance(p, (str, Path)) and any(d in Path(p).parents or (listing and d == Path(p)) for d in locked):
+            raise OSError(errno.EDEADLK, "Resource deadlock avoided", str(p))
+
+    real_scandir, real_stat = os.scandir, os.stat
+
+    def scandir(p="."):
+        check(p, True)
+        return real_scandir(p)
+
+    def fake_stat(p, *a, **kw):
+        check(p, False)
+        return real_stat(p, *a, **kw)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(os, "stat", fake_stat)
+    return locked
+
+
+@pytest.mark.parametrize("level", [0, 1, 2])
+def test_dataless_originals_folder_is_requested_and_recovers(ocfg, monkeypatch, downloads, level):
+    """原件資料夾、或上面一兩層還是佔位:請雲端下載那一層、不警示,展開後照常複製。"""
+    rel = "會議/2026-12-25_223000_會議.md"
+    put(ocfg.orig_src, rel)
+    target = [ocfg.orig_src, *ocfg.orig_src.parents][level]
+    locked = _dataless(monkeypatch, target)
+    r = originals.sync(ocfg)
+    assert r.alerts == [] and downloads == [target]
+    locked.clear()
+    assert two_rounds(ocfg).copied == [rel]
+
+
+def test_dataless_folder_that_never_downloads_alerts_once_it_is_stuck(ocfg, monkeypatch, downloads):
+    """一直叫不下來要寄信,不可默默停著;文字每輪一樣(警示以全文去重)。好了就重新算。"""
+    locked = _dataless(monkeypatch, ocfg.orig_src)
+    rounds = [originals.sync(ocfg).alerts for _ in range(originals.BUSY_ROUNDS + 1)]
+    assert not any(rounds[:-2]) and len(rounds[-2]) == 1 and rounds[-1] == rounds[-2]
+    locked.clear()
+    assert originals.sync(ocfg).alerts == []
+    locked.append(ocfg.orig_src)
+    assert originals.sync(ocfg).alerts == []
+
+
+def test_one_dataless_source_does_not_stop_the_other(gcfg, monkeypatch, downloads):
+    """iPhone 那邊還在下載,Android(Google 雲端硬碟)的照樣複製。"""
+    put(gcfg.orig_gdrive_src, "a/b.pdf")
+    _dataless(monkeypatch, gcfg.orig_src)
+    assert two_rounds(gcfg).copied == ["a/b.pdf"]
+
+
+def test_dataless_group_folder_is_requested(ocfg, monkeypatch, downloads):
+    """群組資料夾本身是佔位:只寫 log 的話整個群組永遠不同步。其他群組照做。"""
+    put(ocfg.orig_src, "a/1.pdf")
+    put(ocfg.orig_src, "b/2.pdf")
+    _dataless(monkeypatch, ocfg.orig_src / "a")
+    assert two_rounds(ocfg).copied == ["b/2.pdf"]
+    assert set(downloads) == {ocfg.orig_src / "a"}
