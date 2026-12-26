@@ -1,5 +1,13 @@
 [
  {
+  "source": "a71080b",
+  "date": "2026-12-26",
+  "needs_human": false,
+  "zh-Hant": "- 整理 Word、Excel、簡報時,看得到哪些字有刪除線、底線、字色或螢光標記(Excel 一格裡只有幾個字的也可以)。以前看不到,可能把已經劃掉的內容當成有效的寫進筆記\n- 修正檔名裡有「~」接數字(例如日期範圍 1214~1220)的檔,整理時讀不到內容的問題。你的原件不會改名\n- 不必做任何事;更新之後新收到的檔才會照新的方式整理,以前整理過的筆記不會自動重做",
+  "zh-Hans": "- 整理 Word、Excel、演示文稿时,看得到哪些字有删除线、下划线、字体颜色或突出显示(Excel 一格里只有几个字的也可以)。以前看不到,可能把已经划掉的内容当成有效的写进笔记\n- 修正文件名里有「~」接数字(例如日期范围 1214~1220)的文件,整理时读不到内容的问题。你的原件不会改名\n- 不必做任何事;更新之后新收到的文件才会照新的方式整理,以前整理过的笔记不会自动重做",
+  "en": "- When organizing Word, Excel and PowerPoint files, it can now see which words are struck through, underlined, colored or highlighted (even just a few words inside one Excel cell). Before, it couldn't, so crossed-out content might have been written into your notes as if it were still valid\n- Fixed: files with \"~\" followed by a number in the name (such as the date range 1214~1220) could not be read while being organized. Your originals are not renamed\n- Nothing for you to do. Only files received after the update are organized this way; existing notes are not redone automatically"
+ },
+ {
   "source": "0ae233e",
   "date": "2026-12-26",
   "needs_human": false,

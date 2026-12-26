@@ -54,7 +54,7 @@ from typing import Any
 from . import gitsync, glossary, rulewatch, toolgaps
 from .collect import _alert, _forget_alerts, heartbeat, run_lock
 from .config import LEGACY_DISCARD, LEGACY_PENDING, Config, RepoConfig
-from .doc2md import SIDECAR_EXT
+from .doc2md import DIRECT_READ_EXTS, SIDECAR_EXT, TEXT_EXTS
 from .i18n import SOURCE, L, N_
 from .ledger import Ledger
 from .mover import pick_names, suffixed
@@ -1511,17 +1511,20 @@ def _prompt(target: RepoConfig, raw: Path, side: dict, user_text: str, groups: l
         user += (f"- ⚠️ 使用者已確認這份要攝入{where},背景說明:{side['使用者補充']}\n"
                  f"  請把這個背景寫進頁面,讓日後讀的人知道它為什麼跟本庫有關\n")
     if raw.suffix.lower() in (*DUMPERS, *LEGACY) and not no_scribe:
-        user += (f"- 這是 Office 原件。doc2md 的轉寫會繁化人名(例如把「游」轉成「遊」)、看不到儲存格顏色與公式;"
-                 f"要核對原文字形、顏色標註、公式時執行(照抄,不要改寫、不要串接其他指令):\n"
+        user += (f"- 這是 Office 原件。doc2md 的轉寫會繁化人名(例如把「游」轉成「遊」)、看不到儲存格顏色與公式、刪除線、底線、字色;"
+                 f"要核對原文字形、顏色標註、刪除線、公式時執行(照抄,不要改寫、不要串接其他指令):\n"
                  f"  {dump} {shlex.quote(str(raw))}\n")
     # 郵件的 Office 附件:doc2md 存在轉寫快取的 .assets/ 裡(2026-10-15 分機表 .msg 的 xlsx 附件,claude 不知道能讀原檔)
     md = Path(conv["md"]) if conv.get("md") else None
     attached = sorted(p for p in md.with_name(md.stem + ".assets").rglob("*")
                       if p.is_file() and p.suffix.lower() in (*DUMPERS, *LEGACY)) if md else []
     if attached:
-        user += ("- 原件附帶的 Office 檔(doc2md 從原件取出、放在轉寫快取裡)。轉寫會繁化人名、看不到儲存格顏色與公式;"
-                 "要核對原文字形、顏色標註、公式時執行(照抄,不要改寫、不要串接其他指令):\n"
+        user += ("- 原件附帶的 Office 檔(doc2md 從原件取出、放在轉寫快取裡)。轉寫會繁化人名、看不到儲存格顏色與公式、刪除線、底線、字色;"
+                 "要核對原文字形、顏色標註、刪除線、公式時執行(照抄,不要改寫、不要串接其他指令):\n"
                  + "".join(f"  {dump} {shlex.quote(str(p))}\n" for p in attached))
+    if side.get(READ_COPY):
+        user += (f"- 原件的檔名你的 Read 工具讀不了(會被權限擋下)。要直接讀原件時,改讀這份一模一樣的副本:{side[READ_COPY]}\n"
+                 "  頁面的來源路徑、commit message 照樣寫原件的名稱,不要寫副本的\n")
     if tools_cmd:
         # 只寫本筆的完整路徑,claude 以為只能傾印這一份(2026-10-27、10-29 要跟上一版逐台比對都放棄了)
         # 舊版 .doc 的上一版沒有轉寫快取(7 天後刪),2026-11-02 claude 以為傾印不了、逐字比對放棄
@@ -1768,6 +1771,7 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
             *permission_flags(stage, _read_allow(cfg, stage, scratch), _tools_allow(cfg), _wiki_deny(cfg),
                               target.managed, scratch),
             "--json-schema", json.dumps(schema, ensure_ascii=False)]
+    side = readable_copies(cfg, raw, side)
     prev = ledger.ingest_row(sha)
     # 先記「攝入中」才叫 claude:這之後當掉,下一輪開頭看得到它而 STOP,不會補推沒驗證的 commit、再攝入一次。
     # 回報欄同時清空:上一次失敗的嘗試存下的回報(連同它的攝入前 HEAD)若留著,這次在 claude 回報前當掉,
@@ -1786,6 +1790,7 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
     finally:
         if scratch is not None:
             _clear_dir(scratch)
+        _clear_dir(cfg.md_cache / READ_COPY_DIR)
 
     def untouched() -> bool:
         return (all(git(rc.repo_dir, "rev-parse", "HEAD") == before[rc.key] for rc in cfg.repos)
@@ -2015,6 +2020,69 @@ def prepare_scratch(cfg: Config) -> Path:
     _clear_dir(d)
     d.mkdir(parents=True)
     return d
+
+
+# Claude Code 把「~ 後面接數字」當成 Windows 8.3 短檔名,Read 一律要人核准,允許規則放行也沒用(2.1.358 實測;Glob、Grep、
+# Bash 不擋)。日期範圍「1151214~1151220」剛好長這樣:2026-12-24 一封信的轉寫攝入就讀不到
+_UNREADABLE = re.compile(r"~(?=\d)")
+READ_COPY = "讀取用副本"        # 只在記憶體裡的 side,不寫回 sidecar
+READ_COPY_DIR = "read-copy"     # md_cache 底下:代管的庫沒有暫存資料夾,md_cache 兩種庫都讀得到
+
+
+def _readable(name: str) -> str:
+    return _UNREADABLE.sub("-", name)
+
+
+def readable_copies(cfg: Config, raw: Path, side: dict) -> dict:
+    """檔名會被 Read 擋下的轉寫、原件,各放一份換過檔名的副本給 claude 讀,回傳改指副本的 side;原件與轉寫本身不動。
+    一定是複製、不用硬連結:claude 改到副本不能連帶改到原件。副本每筆攝入前清空、結束後刪掉。"""
+    import shutil
+    d = cfg.md_cache / READ_COPY_DIR
+    _clear_dir(d)
+    conv = dict(side.get("轉寫", {}))
+    out = {**side, "轉寫": conv} if conv else dict(side)
+
+    def copy(p: Path, sub: str) -> Path:
+        dest = d / sub / _readable(p.name)   # 分開放:轉寫與原件改名後可能同名
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(p, dest)
+        return dest
+
+    try:
+        if _UNREADABLE.search(raw.name) and raw.suffix.lower() in (DIRECT_READ_EXTS | TEXT_EXTS):
+            out[READ_COPY] = str(copy(raw, "original"))
+        alt = Path(conv["替代檔"]) if conv.get("替代檔") else None
+        if alt is not None and _UNREADABLE.search(alt.name) and alt.is_file():
+            conv["替代檔"] = str(copy(alt, "image"))
+        md = Path(conv["md"]) if conv.get("md") else None
+        if md is not None and md != raw and md.is_file():
+            assets = md.with_name(md.stem + ".assets")
+            inner = [p for p in assets.rglob("*")] if assets.is_dir() else []
+            if any(_UNREADABLE.search(p.name) for p in (md, *inner)):
+                conv["md"] = str(_copy_md(md, assets, inner, copy(md, "text")))
+    except OSError as e:
+        raise IngestError(L("準備讀取用的副本失敗:{e}", e=e)) from e
+    return out
+
+
+def _copy_md(md: Path, assets: Path, inner: list[Path], dest: Path) -> Path:
+    """轉寫的圖與附件放在 `<主檔名>.assets/`:一起複製、一起改名,md 裡的連結(可能是 URL 編碼過的)跟著改。"""
+    import shutil
+    from urllib.parse import quote
+    swaps = [(f"{md.stem}.assets/", f"{dest.stem}.assets/")]
+    for p in inner:
+        rel = p.relative_to(assets)
+        to = dest.with_name(dest.stem + ".assets").joinpath(*map(_readable, rel.parts))
+        if p.is_file():
+            to.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(p, to)
+        if _UNREADABLE.search(p.name):
+            swaps.append((f"/{p.name}", f"/{_readable(p.name)}"))
+    text = md.read_text(encoding="utf-8")
+    for a, b in swaps:
+        text = text.replace(a, b).replace(quote(a), quote(b))
+    dest.write_text(text, encoding="utf-8")
+    return dest
 
 
 def prepare_stage(cfg: Config) -> tuple[Path, dict[str, bytes]]:

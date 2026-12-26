@@ -333,3 +333,82 @@ def test_dump_command_only_reads_originals_and_cache(cfg, tmp_path, capsys):
     assert main(["office-dump", str(tmp_path / "a.docx")], cfg=cfg) == 1
     out = capsys.readouterr().out
     assert "失敗" in out and f"內容在{tmp_path.name}" not in out
+
+
+def test_docx_shows_strikethrough_and_colour_of_the_exact_words(tmp_path):
+    """2026-12-24 證券版附錄四用「紅字＋刪除線」標刪掉的項目,office-dump 看不到、攝入只能寫「未驗」。"""
+    import docx
+    from docx.enum.text import WD_COLOR_INDEX
+    from docx.shared import RGBColor
+
+    d = docx.Document()
+    p = d.add_paragraph("可用 ")
+    for word in ("簡訊", "OTP"):                          # Word 常把同一個詞拆成好幾個 run
+        r = p.add_run(word)
+        r.font.strike = True
+        r.font.color.rgb = RGBColor(0xFF, 0, 0)
+    p.add_run(" 或憑證")
+    q = d.add_paragraph()
+    q.add_run("新增條文").font.underline = True
+    q.add_run("重點").font.highlight_color = WD_COLOR_INDEX.YELLOW
+    plain = q.add_run("一般字")
+    plain.font.strike = False                             # 明寫「沒有刪除線」
+    plain.font.color.rgb = RGBColor(0x1E, 0x24, 0x30)     # 接近黑的範本色
+    cell = d.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0].add_run("表格裡刪掉")
+    cell.font.strike = True
+    d.save(tmp_path / "a.docx")
+
+    out = dump(tmp_path / "a.docx")
+    assert "可用 ⟦刪除線、字色 #FF0000:簡訊OTP⟧ 或憑證" in out
+    assert "⟦底線:新增條文⟧⟦螢光 yellow:重點⟧一般字" in out
+    assert "⟦刪除線:表格裡刪掉⟧" in out
+    assert "不是原文的一部分" in out.split("## 段落")[0]
+
+
+def test_xlsx_shows_formats_inside_a_cell(tmp_path):
+    """2026-12-23 盤點表:一格裡只有幾個字變色、劃掉,cell.font 只有整格的格式。"""
+    from openpyxl.cell.rich_text import CellRichText, TextBlock
+    from openpyxl.cell.text import InlineFont
+
+    wb = Workbook()
+    ws = wb.active
+    ws["A1"] = CellRichText("可用 ", TextBlock(InlineFont(strike=True, color="FF0000"), "簡訊OTP"), " 或憑證")
+    ws["A2"] = "整格刪掉"
+    ws["A2"].font = Font(strike=True)
+    ws["A3"] = "整格底線"
+    ws["A3"].font = Font(underline="single")
+    ws["A4"] = "一般"
+    wb.save(tmp_path / "a.xlsx")
+
+    out = dump(tmp_path / "a.xlsx").splitlines()
+    assert "  A1: '可用 簡訊OTP 或憑證'|分段格式 '可用 ⟦刪除線、字色 #FF0000:簡訊OTP⟧ 或憑證'" in out
+    assert "  A2: '整格刪掉'|刪除線" in out
+    assert "  A3: '整格底線'|底線" in out
+    assert "  A4: '一般'" in out
+
+
+def test_pptx_shows_colour_and_strikethrough_but_not_template_colours(tmp_path):
+    """2026-12-21 主管會議簡報用藍、綠、紅標進度,office-dump 沒印字色。"""
+    import pptx
+    from pptx.dml.color import RGBColor
+    from pptx.enum.dml import MSO_THEME_COLOR
+
+    prs = pptx.Presentation()
+    s = prs.slides.add_slide(prs.slide_layouts[1])
+    p = s.shapes.title.text_frame.paragraphs[0]
+    for text, rgb in (("進度", (0x1E, 0x24, 0x30)), ("落後", (0xFF, 0, 0)), ("反白", (0xFF, 0xFF, 0xFF))):
+        r = p.add_run()
+        r.text = text
+        r.font.color.rgb = RGBColor(*rgb)
+    p.add_line_break()
+    gone = p.add_run()
+    gone.text = "取消"
+    gone._r.get_or_add_rPr().set("strike", "sngStrike")
+    body = s.placeholders[1].text_frame.paragraphs[0].add_run()
+    body.text = "佈景色"
+    body.font.color.theme_color = MSO_THEME_COLOR.TEXT_1
+    prs.save(tmp_path / "a.pptx")
+
+    out = dump(tmp_path / "a.pptx")
+    assert "進度⟦字色 #FF0000:落後⟧反白\v⟦刪除線:取消⟧" in out
+    assert "] 佈景色" in out

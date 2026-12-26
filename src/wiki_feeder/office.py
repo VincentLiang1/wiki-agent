@@ -41,6 +41,40 @@ def _color(c) -> str | None:
     return None
 
 
+def _mark(text: str, fmt: tuple[str, ...]) -> str:
+    """有格式的一段字 → ⟦刪除線、字色 #FF0000:文字⟧;沒有格式、或只有空白就原樣。"""
+    return f"⟦{L('、').join(fmt)}:{text}⟧" if fmt and text.strip() else text
+
+
+def _plain_rgb(rgb: str) -> bool:
+    """不算標註的字色:白(深底表頭、簡報的反白字)、黑與接近黑的(簡報範本的內文色,例如 1E2430:
+    一份簡報 872 段全是這種,輸出多六成,真的標註反而找不到)。"""
+    try:
+        return rgb == "FFFFFF" or max(bytes.fromhex(rgb)) <= 0x40
+    except ValueError:
+        return True
+
+
+def _rich_text(value: object) -> str | None:
+    """儲存格裡只有幾個字有刪除線、底線、字色時,標出是哪幾個字;沒有分段格式回 None。
+    cell.font 只有整格的格式,看不到這些(2026-12-23 盤點表 xlsx 只能寫「未驗」)。"""
+    from openpyxl.cell.rich_text import CellRichText, TextBlock
+    if not isinstance(value, CellRichText):
+        return None
+    out, any_fmt = [], False
+    for part in value:
+        if isinstance(part, TextBlock):
+            f = part.font
+            color = _color(f.color)
+            fmt = tuple(x for x in (L("刪除線") if f.strike else "", L("底線") if f.u and f.u != "none" else "",
+                                    L("字色 {color}", color=color) if color else "") if x)
+            any_fmt = any_fmt or bool(fmt)
+            out.append(_mark(part.text, fmt))
+        else:
+            out.append(str(part))
+    return "".join(out) if any_fmt else None
+
+
 def dump_xlsx(path: Path) -> list[str]:
     import warnings
 
@@ -49,7 +83,7 @@ def dump_xlsx(path: Path) -> list[str]:
     warnings.filterwarnings("ignore", module="openpyxl")  # 「Data Validation extension」之類的提示不影響讀值
 
     values = openpyxl.load_workbook(path, data_only=True)    # 公式算出來的值
-    formulas = openpyxl.load_workbook(path, data_only=False)  # 公式本身
+    formulas = openpyxl.load_workbook(path, data_only=False, rich_text=True)  # 公式本身、分段格式
     out = []
     for ws in values.worksheets:
         fws = formulas[ws.title]
@@ -72,6 +106,12 @@ def dump_xlsx(path: Path) -> list[str]:
                     parts.append(L("底色 {color}", color=fill))
                 if font:
                     parts.append(L("字色 {color}", color=font))
+                if cell.font and cell.font.strike:
+                    parts.append(L("刪除線"))
+                if cell.font and cell.font.u and cell.font.u != "none":
+                    parts.append(L("底線"))
+                if rich := _rich_text(f):
+                    parts.append(L("分段格式 {text}", text=repr(rich)))
                 if cell.comment:
                     parts.append(L("註解 {text}", text=repr(cell.comment.text.strip())))
                 out.append("  " + "|".join(parts))
@@ -102,10 +142,36 @@ def _run_state(r, p) -> str:
     return ""
 
 
+def _run_format(r) -> tuple[str, ...]:
+    """這個 w:r 直接設的刪除線、底線、字色、螢光標記(樣式帶來的不算:標題的藍色不是標註)。
+    法規修正對照、白名單常用刪除線＋紅字標改了哪裡,p.text 看不到(2026-12-24 證券版附錄四,91 段刪除線)。"""
+    pr = r.find(_W + "rPr")
+    if pr is None:
+        return ()
+
+    def val(tag: str) -> str | None:   # 沒有這個元素 → None;`<w:strike/>` 沒寫 val 就是開
+        e = pr.find(_W + tag)
+        return None if e is None else e.get(_W + "val", "on")
+
+    off = (None, "0", "false", "off", "none")
+    out = []
+    if val("strike") not in off or val("dstrike") not in off:
+        out.append(L("刪除線"))
+    if val("u") not in off:
+        out.append(L("底線"))
+    color = (val("color") or "auto").upper()
+    if color not in ("AUTO", "ON") and not _plain_rgb(color):
+        out.append(L("字色 {color}", color=f"#{color}"))
+    mark = val("highlight")
+    if mark is not None and mark not in off:
+        out.append(L("螢光 {color}", color=mark))
+    return tuple(out)
+
+
 def _revised_text(p) -> tuple[str, bool]:
-    """段落文字含追蹤修訂:插入的標成 {+…+}、刪掉的標成 [-…-]。回傳 (文字, 有沒有修訂)。
-    沒有修訂時與 python-docx 的 p.text 相同。文字方塊裡的段落(w:txbxContent)另算,不併進這一段。"""
-    pieces: list[tuple[str, str]] = []
+    """段落文字含追蹤修訂:插入的標成 {+…+}、刪掉的標成 [-…-];有格式的字標成 ⟦刪除線:…⟧。回傳 (文字, 有沒有修訂)。
+    沒有修訂也沒有格式時與 python-docx 的 p.text 相同。文字方塊裡的段落(w:txbxContent)另算,不併進這一段。"""
+    pieces: list[tuple[str, list[tuple[tuple[str, ...], str]]]] = []   # (修訂狀態, [(格式, 文字)…])
     for r in p.iter(_W + "r"):
         owner = r.getparent()
         while owner is not None and owner.tag != _W + "p":
@@ -116,12 +182,24 @@ def _revised_text(p) -> tuple[str, bool]:
         text = r.text + ("".join(t.text or "" for t in r.iter(_W + "delText")) if state == "-" else "")
         if not text:
             continue
-        if pieces and pieces[-1][0] == state:
-            pieces[-1] = (state, pieces[-1][1] + text)
+        fmt = _run_format(r)
+        if not pieces or pieces[-1][0] != state:
+            pieces.append((state, []))
+        segs = pieces[-1][1]
+        if segs and segs[-1][0] == fmt:   # Word 常把同一句拆成好幾個 run:同格式的接起來
+            segs[-1] = (fmt, segs[-1][1] + text)
         else:
-            pieces.append((state, text))
+            segs.append((fmt, text))
     wrap = {"": "{}", "+": "{{+{}+}}", "-": "[-{}-]"}
-    return "".join(wrap[s].format(t) for s, t in pieces), any(s for s, _ in pieces)
+    return ("".join(wrap[s].format("".join(_mark(t, f) for f, t in segs)) for s, segs in pieces),
+            any(s for s, _ in pieces))
+
+
+def _format_note(out: list[str]) -> list[str]:
+    """有標格式就在最前面說明讀法;沒有就不加。"""
+    if any("⟦" in line for line in out):
+        out.insert(0, L("(⟦刪除線、字色 #FF0000:文字⟧ 是原件那幾個字的格式,不是原文的一部分;有刪除線的字多半是要刪掉的內容)"))
+    return out
 
 
 def dump_docx(path: Path) -> list[str]:
@@ -134,9 +212,7 @@ def dump_docx(path: Path) -> list[str]:
         text, rev = _revised_text(p._p)
         revised |= rev
         if text.strip():
-            marks = {r.font.highlight_color for r in p.runs if r.font.highlight_color}
-            extra = L("|螢光標記 {marks}", marks=sorted(str(m) for m in marks)) if marks else ""
-            out.append(f"  {i}[{p.style.name if p.style else ''}]: {text}{extra}")
+            out.append(f"  {i}[{p.style.name if p.style else ''}]: {text}")
     for t, table in enumerate(d.tables, 1):
         out.append(L("## 表格 {n}", n=t))
         for r, row in enumerate(table.rows, 1):
@@ -149,7 +225,48 @@ def dump_docx(path: Path) -> list[str]:
     if revised:
         out.insert(0, L("(這份有追蹤修訂:{+…+} 是插入的字、[-…-] 是刪掉的字;接受全部修訂後的定稿＝保留 {+…+} 裡的字、"
                         "去掉 [-…-] 整段)"))
-    return out
+    return _format_note(out)
+
+
+_A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+
+
+def _slide_format(r) -> tuple[str, ...]:
+    """簡報一個 a:r 直接設的刪除線、底線、字色(佈景主題的文字／背景色是版面、不是標註)。"""
+    pr = r.find(_A + "rPr")
+    if pr is None:
+        return ()
+    out = []
+    if pr.get("strike", "noStrike") != "noStrike":
+        out.append(L("刪除線"))
+    if pr.get("u", "none") != "none":
+        out.append(L("底線"))
+    rgb, theme = pr.find(f"{_A}solidFill/{_A}srgbClr"), pr.find(f"{_A}solidFill/{_A}schemeClr")
+    if rgb is not None and rgb.get("val") and not _plain_rgb(rgb.get("val", "").upper()):
+        out.append(L("字色 {color}", color=f"#{rgb.get('val', '').upper()}"))
+    elif theme is not None and theme.get("val", "").startswith("accent"):
+        out.append(L("字色 {color}", color=L("佈景主題色 {n}{tint}", n=theme.get("val"), tint="")))
+    return tuple(out)
+
+
+def _slide_text(frame) -> str:
+    """文字框的字,有格式的標成 ⟦…⟧;沒有格式時與 python-pptx 的 text_frame.text 相同。"""
+    lines = []
+    for p in frame.paragraphs:
+        segs: list[tuple[tuple[str, ...], str]] = []
+        for e in p._p:
+            if e.tag in (_A + "r", _A + "fld"):
+                fmt, text = _slide_format(e), "".join(t.text or "" for t in e.iter(_A + "t"))
+            elif e.tag == _A + "br":
+                fmt, text = segs[-1][0] if segs else (), "\v"
+            else:
+                continue
+            if segs and segs[-1][0] == fmt:
+                segs[-1] = (fmt, segs[-1][1] + text)
+            else:
+                segs.append((fmt, text))
+        lines.append("".join(_mark(t, f) for f, t in segs))
+    return "\n".join(lines)
 
 
 def dump_pptx(path: Path) -> list[str]:
@@ -161,13 +278,14 @@ def dump_pptx(path: Path) -> list[str]:
         out.append(L("## 第 {n} 頁", n=i))
         for shape in slide.shapes:
             if shape.has_text_frame and shape.text_frame.text.strip():
-                out.append(f"  [{shape.name}] {shape.text_frame.text}")
+                out.append(f"  [{shape.name}] {_slide_text(shape.text_frame)}")
             if getattr(shape, "has_table", False) and shape.has_table:
                 for r, row in enumerate(shape.table.rows, 1):
-                    out.append(L("  表格 {n}: ", n=r) + " | ".join(c.text.strip() for c in row.cells))
+                    out.append(L("  表格 {n}: ", n=r) + " | ".join(
+                        _slide_text(c.text_frame).strip() for c in row.cells))
         if slide.has_notes_slide and slide.notes_slide.notes_text_frame.text.strip():
             out.append(L("  備忘稿:{text}", text=slide.notes_slide.notes_text_frame.text))
-    return out
+    return _format_note(out)
 
 
 DUMPERS = {".xlsx": dump_xlsx, ".xlsm": dump_xlsx, ".docx": dump_docx, ".docm": dump_docx,

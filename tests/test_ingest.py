@@ -2725,3 +2725,58 @@ def test_a_stop_written_from_outside_mid_round_halts_the_rest_and_holds_the_push
     assert _remote_log(env["f_remote"]) == ["init"]                     # 沒推上去
     assert not ing.unverified_commits(c, c.repo("company"))            # 但記成驗證過,resume 後補推
     assert len(_calls(env, "claude.jsonl")) == 1                        # 第二筆沒有攝入
+
+
+def test_names_the_read_tool_refuses_are_read_from_a_renamed_copy(env, monkeypatch):
+    """Claude Code 把「~ 後面接數字」當成 Windows 短檔名,Read 一律要人核准:日期範圍 1151214~1151220 的轉寫
+    2026-12-24 就讀不到。提示要改指副本,副本用完刪掉,原件名稱不變。"""
+    c = env["cfg"]
+    copies = c.md_cache / "read-copy"
+    seen = []
+    real_run = subprocess.run
+
+    def spy(cmd, *a, **k):
+        if "-p" in cmd:
+            seen.append((k.get("input", ""), {p.name: p.read_bytes() for p in copies.rglob("*") if p.is_file()}))
+        return real_run(cmd, *a, **k)
+
+    monkeypatch.setattr("wiki_feeder.ingest.subprocess.run", spy)
+    _feed(env, "週報1214~1220.txt", b"weekly")
+    ingest(c)
+    (prompt, inside), = seen
+    assert inside == {"週報1214-1220.txt": b"weekly"}
+    assert f"改讀這份一模一樣的副本:{copies / 'original' / '週報1214-1220.txt'}" in prompt
+    assert not copies.exists()
+    assert list(env["fraw"].rglob("週報1214~1220.txt"))      # 原件照原名歸位
+
+
+def test_transcript_copy_keeps_images_and_attachments_linked(env):
+    from urllib.parse import quote
+
+    from wiki_feeder.ingest import readable_copies
+    c = env["cfg"]
+    c.md_cache.mkdir(parents=True, exist_ok=True)
+    md = c.md_cache / "週報1214~1220-ab.md"
+    assets = md.with_name("週報1214~1220-ab.assets")
+    assets.mkdir()
+    (assets / "img-1.png").write_bytes(b"png")
+    (assets / "附件1~3.pdf").write_bytes(b"pdf")
+    link = quote(f"{assets.name}/附件1~3.pdf")
+    md.write_text(f"期間 1214~1220\n![圖]({assets.name}/img-1.png)\n[附件]({link})\n", encoding="utf-8")
+    raw = env["fraw"] / "週報1214~1220.msg"
+    raw.write_bytes(b"msg")
+    side = {"轉寫": {"類型": "文件", "md": str(md)}}
+
+    out = readable_copies(c, raw, side)
+
+    new = Path(out["轉寫"]["md"])
+    assert new == c.md_cache / "read-copy" / "text" / "週報1214-1220-ab.md"
+    text = new.read_text(encoding="utf-8")
+    assert text == (f"期間 1214~1220\n![圖](週報1214-1220-ab.assets/img-1.png)\n"     # 內文的 ~ 不動
+                    f"[附件]({quote('週報1214-1220-ab.assets/附件1-3.pdf')})\n")
+    assert (new.with_name("週報1214-1220-ab.assets") / "附件1-3.pdf").read_bytes() == b"pdf"
+    assert side["轉寫"]["md"] == str(md) and md.is_file() and (assets / "附件1~3.pdf").is_file()   # 原來的都不動
+    assert "讀取用副本" not in out                                                      # .msg 本來就不直接讀
+
+    ok = {"轉寫": {"類型": "文件", "md": str(c.md_cache / "一般~檔.md")}}
+    assert readable_copies(c, env["fraw"] / "一般~檔.pdf", ok) == ok                    # ~ 後面不是數字:不擋、不用副本
