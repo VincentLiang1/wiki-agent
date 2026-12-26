@@ -1,5 +1,13 @@
 [
  {
+  "source": "0ae233e",
+  "date": "2026-12-26",
+  "needs_human": false,
+  "zh-Hant": "- 只改安裝說明〈改成手機也能整理:把知識庫放上 GitHub〉:寫清楚哪些原件會跟著上傳——直接放在知識庫資料夾裡的 PDF、照片、錄音會(包括以前刪掉的),放在外面 `Raw_Sources` 的不會。程式沒有變化",
+  "zh-Hans": "- 只改安装说明〈改成手机也能整理:把知识库放上 GitHub〉:写清楚哪些原件会跟着上传——直接放在知识库文件夹里的 PDF、照片、录音会(包括以前删掉的),放在外面 `Raw_Sources` 的不会。程序没有变化",
+  "en": "- Installation guide only, section \"Let your phone organize it too: put the wiki on GitHub\": it now says which originals are uploaded. PDFs, photos and recordings placed directly inside the wiki folder are (including ones you deleted earlier); those in `Raw_Sources` outside it are not. The program itself has not changed"
+ },
+ {
   "source": "7ee1d10",
   "date": "2026-12-26",
   "needs_human": false,

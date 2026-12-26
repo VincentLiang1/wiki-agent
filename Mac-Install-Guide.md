@@ -143,6 +143,8 @@ Claude fixes the page and also records the correction in the knowledge base's na
 
 From Notetaker app 2.0.0 (coming soon), Claude on phone can organize the same wiki on a schedule, so this computer doesn't have to stay on. To do that, put the wiki in a private GitHub repo of your own:
 
+⚠️ PDFs, photos and recordings placed directly **inside** the wiki folder (`WIKI`) are uploaded too, **including ones you deleted earlier**. If you don't want that, don't start the steps below
+
 1. On the GitHub website, create an **empty private repo** (**don't** tick README, .gitignore or license; otherwise the repo starts with content and the push is rejected)
 2. Open Terminal, go to the wiki folder (for example `~/LLMWiki/WIKI`; use your own location) and type, one line at a time, **entering the last line only after `git push` succeeds** (replace `<account>` and `<repo>` with yours):
 
@@ -158,7 +160,7 @@ From Notetaker app 2.0.0 (coming soon), Claude on phone can organize the same wi
 
 - After the switch this computer can keep organizing automatically (before each push it first catches up with what is new on GitHub). To stop the computer organizing, remove the schedule as described under "Uninstalling" below
 - The local backup the program kept in `wiki-origin.git` is not deleted and doesn't need to be. If `git push` fails, nothing has changed and there is nothing to undo; fix the problem and enter it again
-- Originals such as PDFs, photos and recordings are in `Raw_Sources`, not on GitHub, and don't move over
+- Originals kept **outside** the wiki folder (by default in `Raw_Sources` next to it) are not uploaded to GitHub and don't move over
 
 ### The other way: a wiki the phone has been organizing, now organized by this computer
 
