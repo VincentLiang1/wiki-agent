@@ -1325,6 +1325,25 @@ def test_user_sidecar_goes_into_prompt_then_archived(env, monkeypatch):
     assert any(p.name.endswith(".user.json") for p in c.sidecar_archive.iterdir())
 
 
+def test_prune_keeps_a_shared_assets_folder_until_its_last_md_is_gone(env, monkeypatch):
+    """長檔名的附件資料夾名裁到 60 字,兩份 md 可能共用:刪第一份時留著,最後一份刪了才刪。"""
+    from wiki_feeder.ingest import Ledger, assets_of, prune_md_cache
+    c = env["cfg"]
+    c.md_cache.mkdir(parents=True, exist_ok=True)
+    a, b = (c.md_cache / f"{'很長的檔名' * 13}-{x}.md" for x in ("aaaa", "bbbb"))
+    for p in (a, b):
+        p.write_text("x", encoding="utf-8")
+    assets = assets_of(a)
+    assert assets == assets_of(b)
+    assets.mkdir()
+    (assets / "img.png").write_bytes(b"png")
+    monkeypatch.setattr(Ledger, "forget_md", lambda *_: None)
+    monkeypatch.setattr(Ledger, "finished_md", lambda *_: [("1", str(a))])
+    assert prune_md_cache(c) == 1 and not a.exists() and (assets / "img.png").exists()
+    monkeypatch.setattr(Ledger, "finished_md", lambda *_: [("2", str(b))])
+    assert prune_md_cache(c) == 1 and not b.exists() and not assets.exists()
+
+
 def test_md_cache_is_pruned_days_after_ingest_but_originals_never(env):
     """轉寫快取可能含證號、個資:攝入結束 7 天後刪掉。.md／.txt 原件的「轉寫」就是原件本身,絕不可刪。"""
     from datetime import datetime, timedelta
@@ -2748,6 +2767,25 @@ def test_names_the_read_tool_refuses_are_read_from_a_renamed_copy(env, monkeypat
     assert f"改讀這份一模一樣的副本:{copies / 'original' / '週報1214-1220.txt'}" in prompt
     assert not copies.exists()
     assert list(env["fraw"].rglob("週報1214~1220.txt"))      # 原件照原名歸位
+
+
+def test_transcript_copy_with_long_name_or_clashing_images(env):
+    """長檔名的附件資料夾名被 doc2md 裁到 60 字,一樣要找得到;`p~1.png`、`p-1.png` 改名後不可互相蓋掉。"""
+    from wiki_feeder.ingest import assets_of, readable_copies
+    c = env["cfg"]
+    c.md_cache.mkdir(parents=True, exist_ok=True)
+    stem = "很長的週報" * 14 + "1214~1220-3f9a2b71"
+    md, assets = c.md_cache / f"{stem}.md", c.md_cache / f"{stem[:60]}.assets"
+    assets.mkdir()
+    (assets / "p~1.png").write_bytes(b"one")
+    (assets / "p-1.png").write_bytes(b"two")
+    md.write_text(f"![a]({assets.name}/p~1.png)\n![b]({assets.name}/p-1.png)\n", encoding="utf-8")
+    assert assets_of(md) == assets
+    raw = env["fraw"] / "x.msg"
+    raw.write_bytes(b"msg")
+    new = Path(readable_copies(c, raw, {"轉寫": {"類型": "文件", "md": str(md)}})["轉寫"]["md"])
+    links = [x.split("(")[1].rstrip(")") for x in new.read_text(encoding="utf-8").splitlines()]
+    assert [(new.parent / x).read_bytes() for x in links] == [b"one", b"two"]
 
 
 def test_transcript_copy_keeps_images_and_attachments_linked(env):

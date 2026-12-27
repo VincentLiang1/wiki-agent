@@ -5,6 +5,10 @@
 來源有兩個、規則相同(`sources`):iPhone 的 iCloud(`orig_src`)、Android 的 Google 雲端硬碟(`orig_gdrive_src`,
 使用者 2026-12-21 在 Android 那邊選);收據與狀態各自分開,Android 讀 Drive 那份的 `_moved.jsonl`。
 
+放進哪一棵原件樹(使用者 2026-12-27,取代 12-21 的「一律 FRaw_Sources」):只有一個庫就是 `orig_dest`;有好幾個庫時看
+**哪個庫的歸檔清單 `_filing.jsonl` 有這個路徑**(`Filing`),放進那個庫的 `raw_root`。查不到、好幾個庫都有就不猜:
+留在雲端、不寫收據,拖太久才警示。清單是雲端 Claude 照不可信的內容寫的,只拿來挑庫,落點一律用掃到的相對路徑組。
+
 規則(對齊 iOS §11.7 的 (1)~(8)):
 - **只增不刪**:本機原件樹的檔一律不刪、不覆蓋;已有同內容跳過,已有不同內容(手機重送改過的新版)→ 另存 `檔名_2`
 - 不同步的:最上層「_」開頭的(`_pending/` 是歸檔位置還沒定的、`_moved.jsonl` 是收據)、任何一層「.」開頭的、
@@ -32,12 +36,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import Config, paths_overlap
+from .config import Config, RepoConfig, paths_overlap
 from .i18n import N_, L
 from .inboxes import _ignored as ignored
 from .inboxes import request_download
 from .mover import VerifyError, copy_verified, sha256_of, suffixed
 from .osplat import fsync_path, icloud_stub_target, is_placeholder
+from .proc import run_net
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +52,12 @@ STATE_VERSION = 3                 # 2:狀態照來源分開(加了 Google 雲端
 MAX_SUFFIX = 99                   # 同名不同內容最多另存到 _99,再多就停下來寄信
 BUSY_ROUNDS = 10                  # 資料夾還是佔位、連續幾輪都下載不下來才寄信(一輪約一分鐘)
 BEAT_EVERY = 10                   # 心跳最多每 10 秒一次:每個檔都跳的話,上千個檔每輪就是上千次讀寫
+FILING = "_filing.jsonl"          # 各庫根目錄的歸檔清單(雲端 Claude 寫,只加不改)
+FILING_REF = "refs/wiki-feeder/filing"   # 自己的 ref:不動 origin/<分支>,免得跟同時在跑的攝入搶
+FILING_MAX = 5 * 1024 * 1024      # 位元組;跟手機的上限一樣,再大就不讀(雲端寫的,不可信)
+FILING_TIMEOUT = 60               # 秒;一個庫抓一次清單的上限
+FILING_RETRY = 600                # 秒;查過、還不知道是哪個庫的,隔多久再抓一次清單
+FILING_ALERT_AFTER = 6 * 3600     # 秒;一直不知道是哪個庫,多久才寄信
 ICLOUD, GDRIVE = N_("iCloud"), N_("Google 雲端硬碟")
 
 
@@ -68,6 +79,15 @@ def sources(cfg: Config) -> list[Source]:
     if cfg.orig_gdrive_src is not None:
         out.append(Source(GDRIVE, cfg.orig_gdrive_src, read_download=True))
     return out
+
+
+def roots(cfg: Config) -> dict[str, Path]:
+    """{庫的代號: 本機原件樹}。只有一個庫(朋友版)就是 `orig_dest`,不看歸檔清單、不連網。"""
+    if cfg.orig_dest is None:
+        return {}
+    if len(cfg.repos) > 1:
+        return {rc.key: rc.raw_root for rc in cfg.repos}
+    return {"": cfg.orig_dest}
 
 
 @dataclass
@@ -97,19 +117,20 @@ def refusal(cfg: Config) -> str | None:
 
     原件資料夾在收件匣底下的話,原件會被當新檔收走、攝入;本機原件樹在收件匣或同步資料夾底下也一樣糟。
     本機原件樹包著待處理(收件的落點)是正常的:最上層「_」開頭與 `raw_skip_dirs` 本來就不寫。"""
-    dest, srcs = cfg.orig_dest, sources(cfg)
-    if dest is None or not srcs:
+    dests, srcs = list(roots(cfg).values()), sources(cfg)
+    if not dests or not srcs:
         return None
     for i, s in enumerate(srcs):
-        if paths_overlap(s.root, dest):
-            return L("原件同步沒有啟用:{where} 原件資料夾 {src} 與本機原件資料夾 {dest} 重疊",
-                     where=s.where, src=s.root, dest=dest)
+        for dest in dests:
+            if paths_overlap(s.root, dest):
+                return L("原件同步沒有啟用:{where} 原件資料夾 {src} 與本機原件資料夾 {dest} 重疊",
+                         where=s.where, src=s.root, dest=dest)
         for o in srcs[i + 1:]:
             if paths_overlap(s.root, o.root):
                 return L("原件同步沒有啟用:{where} 原件資料夾 {src} 與 {p} 重疊", where=s.where, src=s.root, p=o.root)
     guarded = [cfg.icloud_inbox, cfg.onedrive_inbox, cfg.gdrive_inbox, *cfg.inboxes_off, cfg.glossary_dir,
                *cfg.glossary_extra_dirs, cfg.icloud_probe_dir]
-    named = [(L("{where} 原件資料夾", where=s.where), s.root) for s in srcs] + [(L("本機原件資料夾"), dest)]
+    named = [(L("{where} 原件資料夾", where=s.where), s.root) for s in srcs] + [(L("本機原件資料夾"), d) for d in dests]
     for p in (p for p in guarded if p is not None):
         for which, d in named:
             if paths_overlap(d, p):
@@ -121,8 +142,9 @@ def refusal(cfg: Config) -> str | None:
             if paths_overlap(s.root, p):
                 return L("原件同步沒有啟用:{where} 原件資料夾 {src} 與 {p} 重疊", where=s.where, src=s.root, p=p)
     pend = cfg.pending_dir.resolve()
-    if dest.resolve() == pend or pend in dest.resolve().parents:
-        return L("原件同步沒有啟用:本機原件資料夾 {dest} 在待處理 {p} 裡面", dest=dest, p=cfg.pending_dir)
+    for dest in dests:
+        if dest.resolve() == pend or pend in dest.resolve().parents:
+            return L("原件同步沒有啟用:本機原件資料夾 {dest} 在待處理 {p} 裡面", dest=dest, p=cfg.pending_dir)
     return None
 
 
@@ -173,7 +195,7 @@ class Receipts:
             try:
                 rec = json.loads(line)
                 seen.add((nfc(rec["path"]), str(rec["sha256"]).lower()))
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, RecursionError):
                 continue   # 壞掉的一行不影響其他行(App 也照這樣讀)
         return seen
 
@@ -208,6 +230,70 @@ class Receipts:
             raise OSError(L("收據 {path} 讀回來找不到剛寫的那一行", path=self.path))
         if self._seen is not None:
             self._seen.add((nfc(rel), sha.lower()))
+
+
+class Filing:
+    """各庫的歸檔清單 → 這份原件收進了哪個庫。一輪最多抓一次,有要判斷的檔才抓。
+
+    一律先抓最新的再判斷:本機的副本可能落後,只查到一個庫不代表另一個庫沒有。
+    抓進自己的 ref、不寫 FETCH_HEAD、不動工作區與 origin/<分支>:攝入可能正在同一個庫 fetch、commit、推送。"""
+
+    def __init__(self, cfg: Config, beat: Callable[[], None] | None):
+        self.repos, self.beat = cfg.repos, beat
+        self._lists: dict[str, set[str]] | None = None
+        self._why = ""
+
+    def _git(self, rc: RepoConfig, *args: str) -> str:
+        r = run_net(["git", "-c", "core.quotePath=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", *args],
+                    FILING_TIMEOUT, cwd=rc.repo_dir, text=True, encoding="utf-8", errors="replace",
+                    env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+        if r.returncode != 0:
+            raise OSError((r.stderr or r.stdout).strip())
+        return r.stdout
+
+    def _read(self, rc: RepoConfig) -> set[str]:
+        self._git(rc, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin",
+                  f"+refs/heads/{rc.branch}:{FILING_REF}")
+        if not self._git(rc, "ls-tree", "--name-only", FILING_REF, "--", FILING).strip():
+            return set()          # 這個庫還沒收過手機送的
+        if int(self._git(rc, "cat-file", "-s", f"{FILING_REF}:{FILING}")) > FILING_MAX:
+            raise OSError(L("{file} 太大,不讀", file=FILING))
+        out = set()
+        for line in self._git(rc, "show", f"{FILING_REF}:{FILING}").split("\n"):
+            try:
+                out.add(nfc(json.loads(line)["file"]))
+            except (ValueError, KeyError, TypeError, RecursionError):   # RecursionError:一行上萬個 `[`
+                continue          # 空行、壞掉的一行不影響其他行
+        return out
+
+    def find(self, rel: str) -> tuple[str | None, str]:
+        """(庫的代號, "");不知道是哪個庫回 (None, 原因):none 都沒有、both 不只一個庫有、offline 斷網、unread 清單讀不到。"""
+        from .collect import network_down
+        if self._lists is None and not self._why:
+            lists = {}
+            for rc in self.repos:
+                if self.beat is not None:
+                    self.beat()
+                try:
+                    lists[rc.key] = self._read(rc)
+                except OSError as e:
+                    self._why = "offline" if network_down(str(e)) else "unread"
+                    log.warning(L("原件同步:讀不到 %s 的歸檔清單,下一次再試:%s"), rc.repo_dir.name, e)
+                    break
+            else:
+                self._lists = lists
+        if self._lists is None:
+            return None, self._why
+        hits = [k for k, files in self._lists.items() if rel in files]
+        return (hits[0], "") if len(hits) == 1 else (None, "both" if hits else "none")
+
+
+def unfiled_alert(rel: str, where: str, why: str) -> str:
+    # 警示以全文去重、一天一封:不放每輪會變的東西
+    reason = {"none": L("每個知識庫的歸檔清單都沒有它"), "both": L("不只一個知識庫的歸檔清單有它"),
+              "unread": L("知識庫的歸檔清單讀不到")}[why]
+    return L("原件同步:不知道 {rel} 收進了哪個知識庫({reason}),沒有複製到電腦、{where} 那份留著;"
+             "請自己複製一份到該放的原件資料夾(群組資料夾與檔名不變),程式會接著處理", rel=rel, reason=reason, where=where)
 
 
 def _load_state(cfg: Config) -> dict:
@@ -268,8 +354,8 @@ def conflict_alert(rel: str, where: str) -> str:
 
 def sync(cfg: Config, beat: Callable[[], None] | None = None) -> OrigReport:
     rep = OrigReport()
-    dest, srcs = cfg.orig_dest, sources(cfg)
-    if dest is None or not srcs:
+    dests, srcs = roots(cfg), sources(cfg)
+    if not dests or not srcs:
         return rep
     why = refusal(cfg)
     if why:
@@ -296,11 +382,14 @@ def sync(cfg: Config, beat: Callable[[], None] | None = None) -> OrigReport:
         _save_state(cfg, st)
     if not live:
         return rep
-    if not dest.is_dir():
-        rep.alerts.append(L("原件同步:本機原件資料夾 {dest} 不存在,先不同步", dest=dest))
+    missing = [d for d in dests.values() if not d.is_dir()]
+    if missing:
+        rep.alerts += [L("原件同步:本機原件資料夾 {dest} 不存在,先不同步", dest=d) for d in missing]
         return rep
+    filing = Filing(cfg, beat)
     for s in live:
-        st["sources"][str(s.root)] = _sync_source(cfg, s, dest, st["sources"].get(str(s.root)) or {}, rep, beat)
+        st["sources"][str(s.root)] = _sync_source(cfg, s, dests, st["sources"].get(str(s.root)) or {}, rep, beat,
+                                                 filing)
     keep = {str(s.root) for s in srcs}
     st["sources"] = {k: v for k, v in st["sources"].items() if k in keep}
     _save_state(cfg, st)
@@ -309,8 +398,8 @@ def sync(cfg: Config, beat: Callable[[], None] | None = None) -> OrigReport:
     return rep
 
 
-def _sync_source(cfg: Config, src: Source, dest: Path, files: dict, rep: OrigReport,
-                 beat: Callable[[], None] | None) -> dict:
+def _sync_source(cfg: Config, src: Source, dests: dict[str, Path], files: dict, rep: OrigReport,
+                 beat: Callable[[], None] | None, filing: Filing) -> dict:
     """一個來源一輪;回傳這個來源的新狀態(只留這輪還看得到的檔)。"""
     found, stubs, errors = scan(src.root, cfg.raw_skip_dirs)
     for e in errors:
@@ -331,7 +420,7 @@ def _sync_source(cfg: Config, src: Source, dest: Path, files: dict, rep: OrigRep
             beat()
             last = time.monotonic()
         try:
-            _one(cfg, src, path, rel, dest / rel, files, receipts, rep)
+            _one(cfg, src, path, rel, dests, files, receipts, rep, filing)
         except FileNotFoundError:
             files.pop(rel, None)          # 列檔之後才被刪(使用者在「檔案」App 刪了、App 剛歸位搬走)
         except (OSError, ValueError) as e:
@@ -342,8 +431,31 @@ def _sync_source(cfg: Config, src: Source, dest: Path, files: dict, rep: OrigRep
     return {k: v for k, v in files.items() if k in seen}
 
 
-def _one(cfg: Config, src: Source, path: Path, rel: str, target: Path, files: dict, receipts: Receipts,
-         rep: OrigReport) -> None:
+def _which(rel: str, sha: str, dests: dict[str, Path], prev: dict, filing: Filing) -> tuple[str | None, dict]:
+    """這份原件放哪個庫:(代號, {}) 或 (None, 要記進狀態的 why／since／tried)。"""
+    if len(dests) == 1:
+        return next(iter(dests)), {}
+    if prev.get("repo") in dests:
+        return prev["repo"], {}
+    now = time.time()
+    why, since, tried = prev.get("why"), prev.get("since", now), prev.get("tried", now)
+    if why is None or not 0 <= now - tried < FILING_RETRY:
+        key, new = filing.find(rel)
+        if key is not None:
+            return key, {}
+        if why in (None, "offline"):
+            since = now           # 斷網的時間不算在「一直不知道」裡
+        why, tried = new, now
+        log.info(L("原件同步:還不知道 %s 收進哪個知識庫(%s),先留在雲端"), rel, why)
+    # 人看了警示、自己複製到其中一棵:內容一樣就是它
+    placed = [k for k, d in dests.items() if (d / rel).is_file() and sha256_of(d / rel) == sha]
+    if len(placed) == 1:
+        return placed[0], {}
+    return None, {"why": why, "since": since, "tried": tried}
+
+
+def _one(cfg: Config, src: Source, path: Path, rel: str, dests: dict[str, Path], files: dict, receipts: Receipts,
+         rep: OrigReport, filing: Filing) -> None:
     s = os.lstat(path)
     if not stat.S_ISREG(s.st_mode):
         return
@@ -359,18 +471,26 @@ def _one(cfg: Config, src: Source, path: Path, rel: str, target: Path, files: di
         files[rel] = {"stat": key}
         rep.waiting.append(rel)
         return
-    if not cfg.orig_delete and prev.get("sha") and prev.get("to"):
-        done = target.with_name(prev["to"])
+    if not cfg.orig_delete and prev.get("sha") and prev.get("to") and prev.get("repo", "") in dests:
+        done = (dests[prev.get("repo", "")] / rel).with_name(prev["to"])
         if _dest_key(done) == prev.get("dest"):
             return   # 已核對過、兩邊都沒變(只複製模式每輪都會走到這裡)
     # 大小與修改時間都沒變就沿用上一輪算的(撞名、複製失敗時也記了):每輪重算太貴。只用來挑落點、核對複製,
     # 刪除前 _move_out 一律從磁碟重算兩邊
     sha = prev.get("sha") or sha256_of(path)
-    placed = _place(path, rel, target, sha, rep, src.where)
-    if placed is None:
-        files[rel] = {"stat": key, "sha": sha}
+    repo, undecided = _which(rel, sha, dests, prev, filing)
+    if repo is None:
+        files[rel] = {"stat": key, "sha": sha, **undecided}
+        rep.waiting.append(rel)
+        if undecided["why"] != "offline" and time.time() - undecided["since"] >= FILING_ALERT_AFTER:
+            rep.alerts.append(unfiled_alert(rel, src.where, undecided["why"]))
         return
-    files[rel] = {"stat": key, "sha": sha, "to": placed.name, "dest": _dest_key(placed)}
+    known = {"stat": key, "sha": sha, **({"repo": repo} if repo else {})}
+    placed = _place(path, rel, dests[repo] / rel, sha, rep, src.where)
+    if placed is None:
+        files[rel] = known
+        return
+    files[rel] = {**known, "to": placed.name, "dest": _dest_key(placed)}
     if cfg.orig_delete:
         _move_out(src, path, rel, placed, sha, receipts, rep)
 

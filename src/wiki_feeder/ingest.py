@@ -49,9 +49,9 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
-from typing import Any
+from typing import Any, Collection
 
-from . import gitsync, glossary, rulewatch, toolgaps
+from . import gitsync, glossary, receipts, rulewatch, toolgaps
 from .collect import _alert, _forget_alerts, heartbeat, run_lock
 from .config import LEGACY_DISCARD, LEGACY_PENDING, Config, RepoConfig
 from .doc2md import DIRECT_READ_EXTS, SIDECAR_EXT, TEXT_EXTS
@@ -849,7 +849,7 @@ def merge_appended(base: str, upstream: str, mine: str) -> str | None:
     return "".join(u + [x for x in m[len(b):] if x not in u[len(b):]])
 
 
-MERGERS = {RECENT_INDEX: merge_recent, APPEND_ONLY: merge_appended}
+MERGERS = {RECENT_INDEX: merge_recent, APPEND_ONLY: merge_appended, receipts.FILE: merge_appended}
 PAGES = MANAGED_ROOT   # 內容頁:Wiki_Pages/ 底下的 .md(index.md 走 merge_recent)
 
 
@@ -890,6 +890,8 @@ def _finish_rebase_on_recent(rc: RepoConfig, merged: list[str] | None = None) ->
             # 讀位元組、自己解碼:交給 subprocess 的話,Windows 是在它的讀取執行緒裡解碼,失敗不會丟出來,
             # 只拿到 None、後面 TypeError(2026-12-25 Windows 實測)
             blobs = [subprocess.run(["git", "show", f":{n}:{f}"], cwd=repo, capture_output=True) for n in (1, 2, 3)]
+            if f == receipts.FILE and blobs[0].returncode != 0:
+                blobs[0] = subprocess.CompletedProcess([], 0, b"", b"")   # 兩邊各自新建這個檔:沒有共同的舊版
             if any(b.returncode != 0 for b in blobs):
                 return False
             try:
@@ -1060,6 +1062,11 @@ def ingest(cfg: Config) -> IngestReport:
                     except IngestError as e:
                         report.alerts.append(str(e))
                         busy = True
+                    try:
+                        if not busy:
+                            receipts.settle(cfg, rc)     # 上一輪寫收件紀錄寫到一半被砍的
+                    except IngestError as e:
+                        log.warning(L("%s:收件紀錄寫到一半的還沒收拾好,下一輪再試:%s"), rc.repo_dir.name, e)
             halted = not_ready or busy or _stopped(cfg, ledger, report)
             if halted:
                 cands = []
@@ -1120,6 +1127,10 @@ def ingest(cfg: Config) -> IngestReport:
                     report.alerts += glossary.refresh(cfg)
                 except Exception as e:  # noqa: BLE001 —— 對照表出錯不影響攝入
                     log.warning(L("名詞對照表沒更新:%s"), e)
+                try:
+                    report.alerts += receipts.catch_up(cfg, ledger, report.merged)
+                except Exception as e:  # noqa: BLE001 —— 收件紀錄出錯不影響攝入
+                    log.warning(L("收件紀錄沒寫成,下一輪再試:%s"), e)
             # 兩庫規則異動:在鎖裡 fetch,免得跟下一輪攝入前的 fetch 撞在一起、讓那輪「pull 失敗」略過
             try:
                 rulewatch.check(cfg, time.time())
@@ -1516,7 +1527,7 @@ def _prompt(target: RepoConfig, raw: Path, side: dict, user_text: str, groups: l
                  f"  {dump} {shlex.quote(str(raw))}\n")
     # 郵件的 Office 附件:doc2md 存在轉寫快取的 .assets/ 裡(2026-10-15 分機表 .msg 的 xlsx 附件,claude 不知道能讀原檔)
     md = Path(conv["md"]) if conv.get("md") else None
-    attached = sorted(p for p in md.with_name(md.stem + ".assets").rglob("*")
+    attached = sorted(p for p in assets_of(md).rglob("*")
                       if p.is_file() and p.suffix.lower() in (*DUMPERS, *LEGACY)) if md else []
     if attached:
         user += ("- 原件附帶的 Office 檔(doc2md 從原件取出、放在轉寫快取裡)。轉寫會繁化人名、看不到儲存格顏色與公式、刪除線、底線、字色;"
@@ -1931,6 +1942,9 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
         commits += wiki_commits
         notes += wiki_notes
     heartbeat(cfg.ingest_lock_path)
+    if any(commits):
+        _receipt(cfg, ledger, sha, before, result,
+                 () if cfg.ingest_stop_path.exists() else {c["repo"] for c in commits})
     # 攝入途中被外面停住(換版實測失守,§6.6):commit 已驗證(上面記過 verified_heads),留在本機等 resume 後補推
     held = cfg.ingest_stop_path.exists() and any(commits)
     if held:
@@ -1960,6 +1974,20 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
     ledger.ingest_set(sha, "done", repo=(personal if scope == SCOPE_PERSONAL and personal else target).key, raw_path=str(now),
                       result=json.dumps(o.__dict__, ensure_ascii=False))
     return o
+
+
+def _receipt(cfg: Config, ledger: Ledger, sha: str, before: dict[str, str], result: dict,
+             write: Collection[str] = ()) -> None:
+    """手機的收件紀錄(receipts.py)。出任何事都只寫 log:頁面已經寫好,不可因為它變成攝入失敗。
+    write:現在就寫的庫(這一筆有 commit、接著會推的)。別的庫排著的留給 catch_up,它寫完自己推:
+    這裡寫了沒推,下一筆 STOP 就不能自動解除。"""
+    try:
+        receipts.queue(cfg, ledger, sha, before, result.get("pages", []))
+        for rc in cfg.repos:
+            if rc.repo_dir.name in write:
+                receipts.flush(cfg, rc)
+    except Exception as e:  # noqa: BLE001
+        log.warning(L("收件紀錄沒寫成,下一輪再試:%s"), e)
 
 
 def _forced_personal(side: dict) -> bool:
@@ -2033,6 +2061,17 @@ def _readable(name: str) -> str:
     return _UNREADABLE.sub("-", name)
 
 
+ASSETS_STEM_MAX = 60      # doc2md 的附件資料夾名最多留 md 主檔名這麼多字(Scribe2MD docmd.assets_name_for)
+
+
+def assets_of(md: Path) -> Path:
+    """轉寫 md 旁邊放圖與附件的資料夾。長檔名的,doc2md 把資料夾名裁到 60 字:照完整主檔名找會找不到。"""
+    whole = md.with_name(md.stem + ".assets")
+    if len(md.stem) <= ASSETS_STEM_MAX or whole.is_dir():
+        return whole
+    return md.with_name(md.stem[:ASSETS_STEM_MAX].strip(". ") + ".assets")
+
+
 def readable_copies(cfg: Config, raw: Path, side: dict) -> dict:
     """檔名會被 Read 擋下的轉寫、原件,各放一份換過檔名的副本給 claude 讀,回傳改指副本的 side;原件與轉寫本身不動。
     一定是複製、不用硬連結:claude 改到副本不能連帶改到原件。副本每筆攝入前清空、結束後刪掉。"""
@@ -2056,7 +2095,7 @@ def readable_copies(cfg: Config, raw: Path, side: dict) -> dict:
             conv["替代檔"] = str(copy(alt, "image"))
         md = Path(conv["md"]) if conv.get("md") else None
         if md is not None and md != raw and md.is_file():
-            assets = md.with_name(md.stem + ".assets")
+            assets = assets_of(md)
             inner = [p for p in assets.rglob("*")] if assets.is_dir() else []
             if any(_UNREADABLE.search(p.name) for p in (md, *inner)):
                 conv["md"] = str(_copy_md(md, assets, inner, copy(md, "text")))
@@ -2069,15 +2108,22 @@ def _copy_md(md: Path, assets: Path, inner: list[Path], dest: Path) -> Path:
     """轉寫的圖與附件放在 `<主檔名>.assets/`:一起複製、一起改名,md 裡的連結(可能是 URL 編碼過的)跟著改。"""
     import shutil
     from urllib.parse import quote
-    swaps = [(f"{md.stem}.assets/", f"{dest.stem}.assets/")]
+    swaps = [(f"{assets.name}/", f"{dest.stem}.assets/")]
+    used = {p.name.casefold() for p in inner if not _UNREADABLE.search(p.name)}
+    names: dict[str, str] = {}
+    for name in sorted({p.name for p in inner if _UNREADABLE.search(p.name)}):
+        n = 1        # `p~1.png` 與 `p-1.png` 改名後同名:加序號,不可互相蓋掉
+        while (new := suffixed(_readable(name), n)).casefold() in used:
+            n += 1
+        used.add(new.casefold())
+        names[name] = new
     for p in inner:
         rel = p.relative_to(assets)
-        to = dest.with_name(dest.stem + ".assets").joinpath(*map(_readable, rel.parts))
+        to = dest.with_name(dest.stem + ".assets").joinpath(*(names.get(x, x) for x in rel.parts))
         if p.is_file():
             to.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(p, to)
-        if _UNREADABLE.search(p.name):
-            swaps.append((f"/{p.name}", f"/{_readable(p.name)}"))
+    swaps += [(f"/{a}", f"/{b}") for a, b in names.items()]
     text = md.read_text(encoding="utf-8")
     for a, b in swaps:
         text = text.replace(a, b).replace(quote(a), quote(b))
@@ -2367,6 +2413,7 @@ def finish_stopped(cfg: Config, name: str) -> str:
                     _unverified(cfg, name, result), notes, summary=result.get("summary", ""), lines=f"+{added}／−{deleted}")
         ledger.ingest_set(sha, "done", repo=target.key, raw_path=str(now), error=None,
                           result=json.dumps(o.__dict__, ensure_ascii=False))
+        _receipt(cfg, ledger, sha, before, result)   # STOP 中不多生 commit,resume 之後那一輪才寫
     try:
         # 跟一般攝入一樣進當日摘要(頁面、待確認事項、commit 連結):事後審核靠它,不貼的話這筆只在 STOP 那天
         # 以「失敗」出現過,claude 回報的 questions 沒有人看得到
@@ -2421,8 +2468,9 @@ def prune_md_cache(cfg: Config, now: datetime | None = None) -> int:
                 ledger.forget_md(sha) if not p.exists() else None
                 continue
             p.unlink(missing_ok=True)
-            assets = p.with_name(p.stem + ".assets")
-            if assets.is_dir():
+            assets = assets_of(p)
+            # 裁短的資料夾名可能好幾份 md 共用:還有別份在用就留著
+            if assets.is_dir() and not any(assets_of(m) == assets for m in p.parent.glob("*.md")):
                 shutil.rmtree(assets)
             ledger.forget_md(sha)
             n += 1

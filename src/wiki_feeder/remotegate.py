@@ -35,7 +35,7 @@ from .i18n import L
 from .ingest import GUARDED_NAMES
 
 ALLOWED_DIRS = ("wiki_pages/", "_inbox/", "memory/")
-ALLOWED_FILES = ("claude.md", "_filing.jsonl", ".gitignore")
+ALLOWED_FILES = ("claude.md", "_filing.jsonl", "_receipts.jsonl", ".gitignore")
 # 攝入後驗證守的檔名(ingest.GUARDED_NAMES)加上這裡多擋的兩個;CLAUDE.md 另外判斷(根目錄的照收)
 BANNED_PARTS = tuple(x for x in GUARDED_NAMES if x != "claude.md") + (".claude", ".gitattributes")
 # Windows 的 8.3 短檔名:磁碟上已經有 .claude 時,git 取出 CLAUDE~1/settings.json 就寫進 .claude/(2026-12-25 Windows 實測,

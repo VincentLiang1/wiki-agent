@@ -31,6 +31,7 @@ EXTRACT = (sorted((REPO / "src" / "wiki_feeder").glob("*.py"))
 # OpenCC tw2sp 轉不到、或轉得不像大陸說法的。轉完才套,所以左邊寫簡體(與 scribe2md-ios 同一張,再加本程式的詞)
 ZH_HANS_FIX = {
     "预设": "默认",
+    "归文件": "归档",
     "脱机": "离线",
     "云碟": "云盘",
     "送出": "发送",

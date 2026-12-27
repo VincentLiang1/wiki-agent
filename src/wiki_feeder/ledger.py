@@ -280,6 +280,17 @@ class Ledger:
         return dict(self._db.execute(
             "SELECT path, sha256 FROM raw_index WHERE substr(path, 1, ?) = ?", (len(prefix), prefix)))
 
+    def item_source(self, sha256: str) -> str | None:
+        row = self._db.execute("SELECT source FROM items WHERE sha256 = ?", (sha256,)).fetchone()
+        return row[0] if row else None
+
+    def finished_from(self, sources: tuple[str, ...]) -> list[tuple[str, str]]:
+        """這幾個入口收進來、攝入完成的 (sha256, 完成時間),舊的在前。"""
+        return self._db.execute(
+            f"""SELECT i.sha256, g.updated_at FROM items i JOIN ingests g ON g.sha256 = i.sha256
+                WHERE g.status = 'done' AND i.source IN ({', '.join('?' * len(sources))})
+                ORDER BY g.updated_at""", sources).fetchall()
+
     def raw_lookup(self, sha256: str) -> str | None:
         row = self._db.execute("SELECT path FROM raw_index WHERE sha256 = ? LIMIT 1", (sha256,)).fetchone()
         return row[0] if row else None

@@ -9,6 +9,7 @@ import errno
 import hashlib
 import json
 import os
+import subprocess
 import unicodedata
 from dataclasses import replace
 from pathlib import Path
@@ -17,7 +18,7 @@ import pytest
 
 from wiki_feeder import collect as collect_mod
 from wiki_feeder import mover, originals
-from wiki_feeder.config import Config, ConfigError
+from wiki_feeder.config import Config, ConfigError, RepoConfig
 
 GOOD = """
 [inbox]
@@ -690,3 +691,174 @@ def test_dataless_group_folder_is_requested(ocfg, monkeypatch, downloads):
     _dataless(monkeypatch, ocfg.orig_src / "a")
     assert two_rounds(ocfg).copied == ["b/2.pdf"]
     assert set(downloads) == {ocfg.orig_src / "a"}
+
+
+# --- 兩個庫:收進哪個庫就放那個庫的原件樹(使用者 2026-12-27) ---
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8").stdout
+
+
+def _filing(c: Config, key: str, *rels: str, raw_line: str = "") -> None:
+    """雲端 Claude 在某個庫的遠端加歸檔清單(從另一份 clone 推):本機的副本因此落後。"""
+    rc = next(r for r in c.repos if r.key == key)
+    cloud = rc.repo_dir.parent / f"{key}-cloud"
+    with open(cloud / originals.FILING, "a", encoding="utf-8") as f:
+        f.write(raw_line + "".join(json.dumps({"inbox": "_inbox/x.md", "file": r, "sha256": ""}, ensure_ascii=False) + "\n"
+                                   for r in rels))
+    _git(cloud, "add", "-A")
+    _git(cloud, "commit", "-qm", "ingest")
+    _git(cloud, "push", "-q", "origin", "master")
+
+
+@pytest.fixture
+def two(gcfg: Config, tmp_path: Path) -> Config:
+    repos = []
+    for key, raw in (("company", "FRaw_Sources"), ("personal", "Raw_Sources")):
+        bare, cloud, local = tmp_path / f"{key}.git", tmp_path / f"{key}-cloud", tmp_path / f"{key}-local"
+        _git(tmp_path, "init", "-q", "--bare", "-b", "master", str(bare))
+        _git(tmp_path, "clone", "-q", str(bare), str(cloud))
+        _git(cloud, "checkout", "-q", "-B", "master")
+        (cloud / "CLAUDE.md").write_text("x", encoding="utf-8")
+        _git(cloud, "add", "-A")
+        _git(cloud, "commit", "-qm", "init")
+        _git(cloud, "push", "-q", "origin", "master")
+        _git(tmp_path, "clone", "-q", str(bare), str(local))
+        (tmp_path / raw).mkdir(exist_ok=True)
+        repos.append(RepoConfig(key, key, local, tmp_path / raw, ""))
+    return replace(gcfg, repos=tuple(repos), orig_dest=tmp_path / "FRaw_Sources", orig_delete=True,
+                   raw_roots=(tmp_path / "Raw_Sources", tmp_path / "FRaw_Sources"))
+
+
+def _raw(c: Config, key: str) -> Path:
+    return next(r.raw_root for r in c.repos if r.key == key)
+
+
+def _age(c: Config, seconds: float) -> None:
+    """把狀態裡「還不知道是哪個庫」的時間往前撥。"""
+    p = c.state_dir / originals.STATE_FILE
+    st = json.loads(p.read_text(encoding="utf-8"))
+    for files in st["sources"].values():
+        for v in files.values():
+            v.update({k: v[k] - seconds for k in ("since", "tried") if k in v})
+    p.write_text(json.dumps(st), encoding="utf-8")
+
+
+def test_hostile_filing_line_does_not_stop_the_sync(two, monkeypatch):
+    """清單是雲端照不可信內容寫的:一行上萬個 `[` 只跳過那一行;整份太大就不讀,原件留在雲端。"""
+    put(two.orig_src, "g/a.pdf", b"a")
+    _filing(two, "company", "g/a.pdf", raw_line="[" * 100_000 + "\n")
+    monkeypatch.setattr(originals, "FILING_MAX", 1000)
+    r = two_rounds(two)
+    assert not r.moved and (two.orig_src / "g/a.pdf").exists()
+    monkeypatch.setattr(originals, "FILING_MAX", 5 * 1024 * 1024)
+    monkeypatch.setattr(originals, "FILING_RETRY", 0)
+    r = originals.sync(two)
+    assert r.moved == ["g/a.pdf"] and (_raw(two, "company") / "g/a.pdf").read_bytes() == b"a"
+
+
+def test_original_goes_to_the_tree_of_the_repo_that_filed_it(two):
+    """iCloud 與 Drive 都一樣:哪個庫的清單有它就放哪一棵;本機落後也查得到,收據照舊、工作區與 origin 都不動。"""
+    put(two.orig_src, "後端/並行.md", b"personal")
+    put(two.orig_src, "AI/講義.md", b"company")
+    put(two.orig_gdrive_src, "後端/安卓.md", b"android")
+    _filing(two, "personal", unicodedata.normalize("NFD", "後端/並行.md"), "後端/安卓.md", raw_line="壞掉的一行\n\n")
+    _filing(two, "company", "AI/講義.md")
+    before = [_git(r.repo_dir, "rev-parse", "HEAD", "origin/master") for r in two.repos]
+    r = two_rounds(two)
+    assert sorted(r.moved) == sorted(["後端/並行.md", "AI/講義.md", "後端/安卓.md"]) and not r.alerts
+    company, personal = _raw(two, "company"), _raw(two, "personal")
+    assert (personal / "後端/並行.md").read_bytes() == b"personal" and (personal / "後端/安卓.md").exists()
+    assert (company / "AI/講義.md").read_bytes() == b"company"
+    assert not (company / "後端").exists() and not (personal / "AI").exists()
+    assert sorted(x["path"] for x in receipts(two)) == sorted(["後端/並行.md", "AI/講義.md"])
+    assert before == [_git(r.repo_dir, "rev-parse", "HEAD", "origin/master") for r in two.repos]
+    assert all(not _git(r.repo_dir, "status", "--porcelain") for r in two.repos)
+
+
+@pytest.mark.parametrize("why", ["none", "both"])
+def test_unknown_repo_is_left_in_the_cloud_and_alerts_only_after_a_while(two, why):
+    """兩邊都沒有、兩邊都有:不猜、不複製、不寫收據、不刪;拖太久才警示(文字每輪一樣)。"""
+    p = put(two.orig_src, "g/a.pdf")
+    if why == "both":
+        _filing(two, "company", "g/a.pdf")
+        _filing(two, "personal", "g/a.pdf")
+    r = two_rounds(two)
+    assert r.waiting == ["g/a.pdf"] and not r.alerts and p.exists() and not receipts(two)
+    assert not any((_raw(two, k) / "g").exists() for k in ("company", "personal"))
+    _age(two, originals.FILING_ALERT_AFTER)
+    a, b = originals.sync(two), originals.sync(two)
+    assert len(a.alerts) == 1 and a.alerts == b.alerts and "g/a.pdf" in a.alerts[0] and p.exists()
+
+
+def test_unknown_repo_is_retried_later_not_every_round(two, monkeypatch):
+    """還不知道是哪個庫的,隔一段時間才再抓清單(不是每 60 秒連一次 GitHub);清單補上就放好。"""
+    put(two.orig_src, "g/a.pdf")
+    two_rounds(two)
+    _filing(two, "personal", "g/a.pdf")
+    calls: list = []
+    real = originals.run_net
+    monkeypatch.setattr(originals, "run_net", lambda *a, **k: (calls.append(a), real(*a, **k))[1])
+    assert originals.sync(two).waiting == ["g/a.pdf"] and not calls
+    _age(two, originals.FILING_RETRY)
+    assert originals.sync(two).moved == ["g/a.pdf"] and calls
+    assert (_raw(two, "personal") / "g/a.pdf").exists()
+
+
+def test_copying_it_by_hand_settles_an_unknown_repo(two):
+    """人照警示自己複製到其中一棵:內容一樣就接手(留收據、刪雲端那份);內容不同不算。"""
+    p = put(two.orig_src, "g/a.pdf")
+    put(_raw(two, "company"), "g/a.pdf", b"other")
+    two_rounds(two)
+    assert p.exists()
+    put(_raw(two, "personal"), "g/a.pdf")
+    assert originals.sync(two).moved == ["g/a.pdf"] and not p.exists()
+    assert (_raw(two, "company") / "g/a.pdf").read_bytes() == b"other"
+
+
+@pytest.mark.parametrize("err, alerts", [("fatal: Could not resolve host: github.com", 0), ("fatal: denied", 1)])
+def test_unreadable_list_waits_even_when_the_other_repo_has_it(two, monkeypatch, err, alerts):
+    """有一個庫的清單抓不到就不判斷(只看到一個庫有,不代表另一個沒有);斷網不警示,其他原因拖太久才警示。"""
+    p = put(two.orig_src, "g/a.pdf")
+    _filing(two, "company", "g/a.pdf")
+    real = originals.run_net
+
+    def net(cmd, timeout, **kw):
+        if "fetch" in cmd and kw["cwd"] == two.repos[1].repo_dir:
+            return subprocess.CompletedProcess(cmd, 128, "", err)
+        return real(cmd, timeout, **kw)
+    monkeypatch.setattr(originals, "run_net", net)
+    assert not two_rounds(two).alerts
+    _age(two, originals.FILING_ALERT_AFTER)
+    originals.sync(two)
+    r = originals.sync(two)
+    assert r.waiting == ["g/a.pdf"] and p.exists() and not receipts(two) and len(r.alerts) == alerts
+
+
+def test_single_repo_never_looks_at_the_list(two, monkeypatch):
+    """朋友只有一個庫:照舊放 orig_dest,不讀清單、不連網。"""
+    monkeypatch.setattr(originals, "run_net", lambda *a, **k: pytest.fail("單庫不該連網"))
+    c = replace(two, repos=two.repos[:1])
+    put(c.orig_src, "g/a.pdf")
+    assert two_rounds(c).moved == ["g/a.pdf"] and (c.orig_dest / "g/a.pdf").exists()
+
+
+def test_every_tree_is_checked_before_running(two):
+    """每一棵可能的落點都要過重疊檢查、都要在:只看 orig_dest 的話另一棵在收件匣裡也照放。"""
+    company, personal = two.repos
+    bad = replace(two, repos=(company, replace(personal, raw_root=two.icloud_inbox / "raw")))
+    assert originals.refusal(two) is None and originals.refusal(bad)
+    gone = replace(two, repos=(company, replace(personal, raw_root=personal.raw_root / "nope")))
+    put(two.orig_src, "g/a.pdf")
+    assert len(originals.sync(gone).alerts) == 1
+
+
+def test_copy_only_with_two_repos_does_not_refetch_once_placed(two, monkeypatch):
+    """只複製模式:放好之後每輪略過,不再抓清單、不再複製。"""
+    c = replace(two, orig_delete=False)
+    put(c.orig_src, "g/a.pdf")
+    _filing(c, "personal", "g/a.pdf")
+    assert two_rounds(c).copied == ["g/a.pdf"]
+    monkeypatch.setattr(originals, "run_net", lambda *a, **k: pytest.fail("放好了不該再連網"))
+    r = originals.sync(c)
+    assert not r.copied and not r.waiting and (c.orig_src / "g/a.pdf").exists()

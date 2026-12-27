@@ -1,5 +1,13 @@
 [
  {
+  "source": "2c05a87",
+  "date": "2026-12-27",
+  "needs_human": false,
+  "zh-Hant": "- 用會議助手 App、而且知識庫放在 GitHub 的人:手機送來的檔由電腦整理完,電腦會記下寫進了哪幾頁,讓手機點得到筆記頁(手機要等支援這項功能的 App 版本)。以前送過的會自動補一次,只補這一次。知識庫裡會多一個檔 `_receipts.jsonl`,請不要刪\n- 兩台電腦共用同一個知識庫的人:還沒更新的那台會先暫停整理,更新之後自己恢復,檔案不會不見。請兩台都更新\n- 不必做任何事;有開自動更新的會自己更新",
+  "zh-Hans": "- 用会议助手 App、而且知识库放在 GitHub 的人:手机送来的文件由电脑整理完,电脑会记下写进了哪几页,让手机点得到笔记页(手机要等支持这项功能的 App 版本)。以前送过的会自动补一次,只补这一次。知识库里会多一个文件 `_receipts.jsonl`,请不要删\n- 两台电脑共用同一个知识库的人:还没更新的那台会先暂停整理,更新之后自己恢复,文件不会不见。请两台都更新\n- 不必做任何事;有开自动更新的会自己更新",
+  "en": "- If you use the notetaker app and keep your wiki on GitHub: after this computer organizes a file sent from your phone, it now records which pages the file went into, so your phone can link to them (your phone needs an app version that supports this). Files you sent earlier are added once, and only once. You will see a new file, `_receipts.jsonl`, in your wiki; please don't delete it\n- If two computers share the same wiki: the one that hasn't been updated pauses organizing until it is, then carries on by itself. No files are lost. Please update both\n- Nothing for you to do; with automatic updates on, it updates itself"
+ },
+ {
   "source": "a71080b",
   "date": "2026-12-26",
   "needs_human": false,

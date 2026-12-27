@@ -41,7 +41,8 @@ def single(tmp_path, monkeypatch):
     for k, v in {"FAKE_CLAUDE_ARGS": tmp_path / "claude.jsonl", "FAKE_DOC2MD_ARGS": tmp_path / "doc2md.jsonl"}.items():
         monkeypatch.setenv(k, str(v))
     monkeypatch.delenv("FAKE_CLAUDE_MODE", raising=False)
-    c = replace(Config.from_file(state / CONFIG_FILE, state), stable_wait=0, trigger_icloud_download=False,
+    # receipts=False:收件紀錄另有專門測試(test_receipts.py),這裡數 commit 不要多一個
+    c = replace(Config.from_file(state / CONFIG_FILE, state), stable_wait=0, trigger_icloud_download=False, receipts=False,
                 claude_cmd=(sys.executable, str(HERE / "fake_claude.py")),
                 doc2md_cmd=(sys.executable, str(HERE / "fake_doc2md.py")),
                 ingest_tools_cmd=("/x/python", "-P", "-m", "wiki_feeder"))
@@ -542,6 +543,7 @@ def test_push_rebase_is_gated_too(gated, monkeypatch):
 
 @pytest.mark.parametrize("path, ok", [
     ("Wiki_Pages/a.md", True), ("_inbox/x.md", True), ("CLAUDE.md", True), ("_filing.jsonl", True),
+    ("_receipts.jsonl", True), ("x/_receipts.jsonl", False),
     ("memory/name-corrections.md", True), ("wiki_pages/b.md", True),
     (".claude/settings.json", False), ("Wiki_Pages/.claude/x", False), ("Wiki_Pages/g/CLAUDE.md", False),
     ("CLAUDE.local.md", False), (".mcp.json", False), (".gitmodules", False), ("Wiki_Pages/.gitattributes", False),

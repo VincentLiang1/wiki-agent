@@ -165,3 +165,22 @@ def test_receipts_recognize_exactly_what_the_phone_accepts(samples, tmp_path):
     for a in sec["accepted"]:
         assert r.has(a["path"], a["sha256"]) and r.has(a["path"], a["sha256"].upper())
     assert r._load() == {(a["path"], a["sha256"]) for a in sec["accepted"]}
+
+
+# --- 收件紀錄 _receipts.jsonl(spec §2.9、§5.16;iPhone 的 receipts 段) ---
+
+def test_receipt_rows_match_the_phone_sample(samples, tmp_path):
+    """收件紀錄:wiki-feeder 寫出來的行跟樣本逐字一樣、sha256 算法一樣,讀法(壞行、記號、取最後一筆)也跟手機一樣。"""
+    from wiki_feeder import mover, receipts
+    if "receipts" not in samples:
+        pytest.skip("iPhone repo 的樣本還沒有 receipts 段")
+    sec = samples["receipts"]
+    assert receipts.FILE == sec["file"]
+    f = tmp_path / "送出的.md"
+    f.write_bytes(sec["delivered"].encode("utf-8"))
+    assert mover.sha256_of(f) == sec["delivered_sha256"]
+    good = [x for x in sec["input"].splitlines() if x.startswith("{")]
+    assert good and [receipts._dump(json.loads(x)) for x in good] == good
+    (tmp_path / receipts.FILE).write_text(sec["input"], encoding="utf-8")
+    rows, done = receipts.read(tmp_path)
+    assert {r["sha256"]: r["pages"] for r in rows} == sec["pages"] and done

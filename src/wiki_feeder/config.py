@@ -255,6 +255,7 @@ class Config:
     orig_src: Path | None = None
     # 第二個來源:Android 會議助手的 Google 雲端硬碟原件資料夾(使用者 2026-12-21 在 Android 那邊選),規則同上、收據各自分開
     orig_gdrive_src: Path | None = None
+    # 只有一個庫時的落點;有好幾個庫時只當「要不要跑」的開關,落點是歸檔清單所在那個庫的 raw_root(使用者 2026-12-27)
     orig_dest: Path | None = None
     orig_delete: bool = False
     # `collect --only` 這輪不收的收件匣(cli._only 拿掉的):原件同步的重疊檢查照樣要避開它們,
@@ -263,6 +264,9 @@ class Config:
     # 進門檢查(remotegate.py,§5.13):代管 git 的庫,遠端不是程式自己的本機 bare repo(接了 GitHub)就自動跑;
     # 這個開關另外強制打開(測試用本機遠端模擬 GitHub)。使用者本人的雙庫不是代管,不受影響(使用者 2026-12-24)
     remote_gate: bool = False
+    # 收件紀錄 `_receipts.jsonl`(receipts.py,§5.16):使用者本人與朋友版都打開(使用者 2026-12-27),
+    # 朋友版只有接了 GitHub 的庫才寫(手機從 GitHub 讀)
+    receipts: bool = False
     lang: str = SOURCE                  # 介面語言(i18n.py):朋友的設定檔 [general] language;使用者本人永遠 zh-Hant
 
     @property
@@ -575,6 +579,7 @@ class Config:
             orig_gdrive_src=opt(orig.get("gdrive")),
             orig_dest=opt(orig.get("raw")),
             orig_delete=orig.get("delete", False),
+            receipts=True,
             futures=None,
             repos=(RepoConfig("main", wiki.get("label", L("知識庫", lang)), Path(wiki["dir"]), raw,
                               wiki.get("github", ""), wiki.get("branch", "master"), managed=True,
