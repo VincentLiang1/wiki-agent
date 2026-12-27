@@ -146,6 +146,52 @@ def test_unverified_commit_blocks_the_write(on):
     assert not (on["fwiki"] / receipts.FILE).exists() and not c.verified_heads_path.exists()
 
 
+MEETING = """---
+source_file: "{name}.wav"
+recorded_at: "2026-12-09T14:04:14+08:00"
+---
+
+## 會議逐字稿 — {name}
+
+{body}
+"""
+
+
+@pytest.mark.parametrize("how, linked", [("same", True), ("other_words", False), ("other_time", False),
+                                         ("page_gone", False), ("first_unknown", False), ("company", False)])
+def test_renamed_and_sent_again_links_to_the_first_ones_pages(on, monkeypatch, how, linked):
+    """App 改標題再送一次、被判為重複:用後一份的 sha256 記一行,頁照第一份的。
+    內容有一點不同、找不到第一份寫進哪幾頁、不是手機送的,都不記(寧可點不到,不可點到別場)。"""
+    c = on["cfg"]
+    first, again = (MEETING.format(name=n, body="甲:開始。").encode() for n in ("連線控管", "資安暨資訊會議"))
+    if how == "other_words":
+        again = again.replace("開始".encode(), "結束".encode())
+    if how == "other_time":
+        again = again.replace(b"14:04:14", b"15:04:14")
+    _feed({**on, "cfg": on["off"]} if how == "first_unknown" else on, "a.md", first)
+    assert ingest(on["off"] if how == "first_unknown" else c).ok
+    if how == "first_unknown":
+        (on["fwiki"] / receipts.FILE).write_text('{"backfilled":"x"}\n', encoding="utf-8")
+    if how == "page_gone":
+        git("mv", "Wiki_Pages/會議與月報/a.md", "Wiki_Pages/會議與月報/改名.md", cwd=on["fwiki"])
+    if how in ("first_unknown", "page_gone"):
+        git("add", "-A", cwd=on["fwiki"])
+        git("commit", "-q", "-m", "x", cwd=on["fwiki"])
+        git("push", "-q", "origin", "HEAD", cwd=on["fwiki"])
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "skip")
+    if how == "company":
+        monkeypatch.setattr(Ledger, "item_source", lambda *_: "FUTURES")
+    _feed(on, "b.md", again)
+    r = ingest(c)
+    assert r.outcomes[0].status == "discarded" and not r.alerts, r.alerts
+    rows = [x for x in _rows(on["fwiki"]) if x.get("sha256") == _sha(again)]
+    assert [x["pages"] for x in rows] == ([["Wiki_Pages/會議與月報/a.md"]] if linked else [])
+    if linked:
+        assert _sha(again) in git("show", f"master:{receipts.FILE}", cwd=on["f_remote"])
+        n = len(_rows(on["fwiki"]))
+        assert ingest(c).ok and len(_rows(on["fwiki"])) == n
+
+
 # -- 寫到一半、有人同時在用(2026-12-27 程式審查、資安審查重現) ------------------------------
 
 def _queued(on, *repos: str) -> None:

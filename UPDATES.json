@@ -1,5 +1,13 @@
 [
  {
+  "source": "7b1c30b",
+  "date": "2026-12-27",
+  "needs_human": false,
+  "zh-Hant": "- 用會議助手 App、而且知識庫放在 GitHub 的人:同一場會議改了標題再送一次,會被判為重複、不重寫筆記;以前手機因此點不到筆記頁,現在兩份都點得到(手機要等支援這項功能的 App 版本)。只對更新之後送來的有效\n- 不必做任何事;有開自動更新的會自己更新",
+  "zh-Hans": "- 用会议助手 App、而且知识库放在 GitHub 的人:同一场会议改了标题再发送一次,会被判为重复、不重写笔记;以前手机因此点不到笔记页,现在两份都点得到(手机要等支持这项功能的 App 版本)。只对更新之后送来的有效\n- 不必做任何事;有开自动更新的会自己更新",
+  "en": "- If you use the notetaker app and keep your wiki on GitHub: when you rename a meeting and send it again, it is treated as a duplicate and your notes are not written twice. Your phone couldn't link to the notes page in that case; now both copies link to it (your phone needs an app version that supports this). This applies only to files received after the update\n- Nothing for you to do; with automatic updates on, it updates itself"
+ },
+ {
   "source": "2c05a87",
   "date": "2026-12-27",
   "needs_human": false,

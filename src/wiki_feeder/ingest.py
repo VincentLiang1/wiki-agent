@@ -1887,6 +1887,10 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
                     summary=result.get("summary", ""))
         ledger.ingest_set(sha, "discarded", repo=target.key, raw_path=str(dest),
                           result=json.dumps(o.__dict__, ensure_ascii=False))
+        try:
+            receipts.queue_same(cfg, ledger, sha, dest)     # 這輪最後由 catch_up 寫
+        except Exception as e:  # noqa: BLE001
+            log.warning(L("收件紀錄沒寫成,下一輪再試:%s"), e)
         return o
     in_target = any(c["repo"] == target.repo_dir.name for c in commits)
     scope_notes = []

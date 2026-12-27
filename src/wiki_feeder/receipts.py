@@ -137,6 +137,43 @@ def queue(cfg: Config, ledger: Ledger, sha: str, before: dict[str, str], reporte
     _save(path, waiting)
 
 
+def _content(path: Path) -> str | None:
+    """逐字稿除了「檔名」與「標題」兩行以外的全部內容;不是 .md、讀不到、沒內容回 None。"""
+    if path.suffix.lower() != ".md":
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    text = re.sub(r"^source_file:.*$", "", _nfc(text), count=1, flags=re.M)
+    return re.sub(r"^#{1,2} .*$", "", text, count=1, flags=re.M).strip() or None
+
+
+def queue_same(cfg: Config, ledger: Ledger, sha: str, raw: Path) -> int:
+    """判為重複、沒有攝入的那一份:App 改了標題再送一次,手機記得的是後一份的 sha256,點不到筆記頁(2026-12-27 遇到)。
+    內容跟有收件紀錄的某一份一模一樣(只差檔名與標題)就用自己的 sha256 記一行、頁照抄那一份的。回傳排了幾行。
+
+    由程式比內容、不看攝入說的理由(不可信的輸出);找不到那一份、或它的頁都不在了就不記:寧可點不到,不可點到別場。"""
+    if not cfg.receipts or ledger.item_source(sha) not in PHONE_SOURCES or (mine := _content(raw)) is None:
+        return 0
+    path = cfg.state_dir / PENDING_FILE
+    waiting, new = _load(path, []), []
+    for rc in (r for r in cfg.repos if wanted(cfg, r)):
+        rows = read(rc.repo_dir)[0] + [w["row"] for w in waiting if w["repo"] == rc.key]
+        if any(r["sha256"] == sha for r in rows):
+            continue
+        last = {r["sha256"]: r.get("pages") for r in rows}      # 同一份取最後一行,跟手機的讀法一樣
+        for other, pages in last.items():
+            there = [p for p in pages if (rc.repo_dir / p).is_file()] if isinstance(pages, list) else []
+            first = ledger.raw_lookup(other)
+            if there and first and _content(Path(first)) == mine:
+                new.append({"repo": rc.key, "row": {"sha256": sha, "pages": there, "at": _now()}})
+                break
+    if new:
+        _save(path, waiting + new)
+    return len(new)
+
+
 def _undo(rc: RepoConfig) -> None:
     """只把這個檔還原成 HEAD 的樣子,別人的修改不碰。"""
     from .ingest import git
