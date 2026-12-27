@@ -411,3 +411,39 @@ def test_reader_survives_a_deeply_nested_line(tmp_path):
     """一行上萬個 `[` 會讓 json 丟 RecursionError:只跳過那一行。"""
     (tmp_path / receipts.FILE).write_text("[" * 100_000 + '\n{"sha256":"ab","pages":[],"at":"x"}\n', encoding="utf-8")
     assert [r["sha256"] for r in receipts.read(tmp_path)[0]] == ["ab"]
+
+
+@pytest.mark.parametrize("bad", [1, None, ["x"], "Wiki_Pages/\\\\host\\share\\a.md", "Wiki_Pages/C:/a.md",
+                                 "Wiki_Pages/../../a.md", "/etc/a.md"])
+def test_page_paths_from_the_remote_file_are_checked_before_touching_the_disk(on, monkeypatch, bad):
+    """收件紀錄跟著 git 從遠端來:Windows 上查一個 `\\\\主機\\…` 在不在就會連出去;一行壞資料也不可讓整個功能失效。"""
+    rc, touched = on["cfg"].repos[0], []
+    monkeypatch.setattr(Path, "is_file", lambda self: touched.append(self) or True)
+    assert receipts._exists(rc, bad) is False and not touched
+    assert receipts._exists(rc, "Wiki_Pages/會議與月報/a.md") and touched
+
+
+def test_impossible_page_names_are_just_not_there(on):
+    assert not receipts._exists(on["cfg"].repos[0], f"Wiki_Pages/{'長' * 2000}.md")
+    assert not receipts._exists(on["cfg"].repos[0], "Wiki_Pages/\ud800.md")
+
+
+def test_one_bad_line_does_not_stop_the_link(on, monkeypatch):
+    c = on["cfg"]
+    first, again = (MEETING.format(name=n, body="甲:開始。").encode() for n in ("連線控管", "資安暨資訊會議"))
+    _feed(on, "a.md", first)
+    assert ingest(c).ok
+    f = on["fwiki"] / receipts.FILE
+    rows = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()]
+    for x in rows:
+        if x.get("sha256") == _sha(first):
+            x["pages"] = [1, *x["pages"]]
+    rows.insert(0, {"sha256": "\\ud800", "pages": ["Wiki_Pages/會議與月報/a.md"], "at": "x"})
+    f.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows).replace("\\\\ud800", "\\ud800"), encoding="utf-8")
+    git("add", "-A", cwd=on["fwiki"])
+    git("commit", "-q", "-m", "x", cwd=on["fwiki"])
+    git("push", "-q", "origin", "HEAD", cwd=on["fwiki"])
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "skip")
+    _feed(on, "b.md", again)
+    ingest(c)
+    assert [x["pages"] for x in _rows(on["fwiki"]) if x.get("sha256") == _sha(again)] == [["Wiki_Pages/會議與月報/a.md"]]

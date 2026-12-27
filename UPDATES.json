@@ -1,5 +1,13 @@
 [
  {
+  "source": "fabe262",
+  "date": "2026-12-28",
+  "needs_human": false,
+  "zh-Hant": "- 整理筆記時需要查網頁的,很長的網頁現在也讀得完:以前只讀得到前面一段,後半沒查到的會在摘要裡寫成「未驗」\n- 不必做任何事;有開自動更新的會自己更新",
+  "zh-Hans": "- 整理笔记时需要查网页的,很长的网页现在也读得完:以前只读得到前面一段,后半没查到的会在摘要里写成「未验」\n- 不必做任何事;有开自动更新的会自己更新",
+  "en": "- When Claude looks up a web page while writing your notes, it can now read very long pages to the end. Before, it saw only the first part, and anything it couldn't check was marked \"Not verified\" in your summary\n- Nothing for you to do; with automatic updates on, it updates itself"
+ },
+ {
   "source": "7b1c30b",
   "date": "2026-12-27",
   "needs_human": false,

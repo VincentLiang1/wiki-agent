@@ -286,3 +286,53 @@ def test_backfill_accepts_new_jpegs_only(repos):
     (wiki / DEST).write_bytes(_jpeg())                                    # 個人庫已經有同名的圖
     _, problems = _backfill_problems(wiki, stage, {}, ())
     assert any("不覆蓋" in p for p in problems)
+
+
+def test_slow_headers_are_cut_off_at_the_deadline(monkeypatch):
+    """標頭一點一點慢慢送:每次接收都沒逾時,整次還是要在時限內放棄。"""
+    ours, theirs = socket.socketpair()
+
+    class Conn:
+        sock = ours
+
+        def __init__(self, *a, **k):
+            pass
+
+        def request(self, *a, **k):
+            pass
+
+        def getresponse(self):
+            ours.settimeout(20)
+            for _ in range(200):          # 對方一直慢慢送(完全不送的話 Windows 切不醒,等接收逾時)
+                theirs.send(b"x")
+                if not ours.recv(1):
+                    break
+                fetchimage.time.sleep(0.05)
+            raise fetchimage.http.client.RemoteDisconnected("closed")
+
+        def close(self):
+            ours.close()
+    monkeypatch.setattr(fetchimage, "_PinnedHTTPS", Conn)
+    start = fetchimage.time.monotonic()
+    with pytest.raises(PageToolError, match="下載超過"):
+        fetchimage._https_get("h", PUBLIC, 443, "/", start + 0.3)
+    assert fetchimage.time.monotonic() - start < 10
+    theirs.close()
+
+
+def test_a_download_cut_short_is_not_taken_as_complete(monkeypatch):
+    _fake_conn(monkeypatch, _Resp(headers={"Content-Length": "500"}, body=b"x" * 100))
+    with pytest.raises(PageToolError, match="斷了"):
+        fetchimage._https_get("h", PUBLIC, 443, "/", fetchimage.time.monotonic() + 5)
+
+
+def test_chunked_reply_ignores_a_wrong_length(monkeypatch):
+    r = _Resp(headers={"Content-Length": "500"}, body=b"x" * 100)
+    r.chunked = True
+    _fake_conn(monkeypatch, r)
+    assert fetchimage._https_get("h", PUBLIC, 443, "/", fetchimage.time.monotonic() + 5)[2] == b"x" * 100
+
+
+def test_malformed_url_is_a_plain_error():
+    with pytest.raises(PageToolError, match="看不懂"):
+        fetchimage._split("https://[::1")

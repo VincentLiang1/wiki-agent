@@ -87,10 +87,33 @@ def test_first_ingest_sets_up_git_and_the_program_commits(single):
     assert "Bash(git commit:*)" not in allowed and "Bash(git commit:*)" in args[args.index("--disallowedTools"):]
     tools = [a for a in allowed if " wiki_feeder " in a]
     assert any(" make-handout:" in a for a in tools) and not any(" git-add:" in a or " git-commit:" in a for a in tools)
-    assert "--add-dir" not in args
+    scratch = c.ingest_scratch_dir                                       # 多給的只有暫存資料夾,攝入完就清掉
+    assert args[args.index("--add-dir") + 1:args.index("--allowedTools")] == [str(scratch)] and not scratch.exists()
     summary = "".join(p.read_text(encoding="utf-8") for p in c.summaries_dir.glob("*.md"))
     assert "github.com" not in summary
     assert "個人庫" not in summary and "要 revert 或改成什麼" in summary   # 沒有個人庫可搬
+
+
+def test_friends_can_read_long_web_pages(single, monkeypatch):
+    """朋友的庫也給 fetch-page(使用者 2026-12-28):提示有指令、暫存資料夾讀得到;commit、示意圖那幾段用不到、不列。"""
+    from wiki_feeder import ingest as ing
+    monkeypatch.setattr(ing, "svg_preview_available", lambda: True)
+    c, seen, real = single["cfg"], [], ing.subprocess.run
+
+    def spy(cmd, *a, **k):
+        if "-p" in cmd and "--add-dir" in cmd:
+            seen.append((cmd, k["input"], c.ingest_scratch_dir.is_dir()))
+        return real(cmd, *a, **k)
+
+    monkeypatch.setattr(ing.subprocess, "run", spy)
+    _feed(single, "a.txt", b"aaa")
+    assert ingest(c).ok
+    ((cmd, prompt, ready),) = seen
+    scratch, allowed = c.ingest_scratch_dir, cmd[cmd.index("--allowedTools"):cmd.index("--disallowedTools")]
+    assert ready and f'wiki_feeder fetch-page "<https 網址>" "{scratch}/<檔名>.txt"' in prompt
+    assert f"Read(/{ing._rule_dir(scratch)}/**)" in allowed and any(" fetch-page:" in a for a in allowed)
+    assert f"Write(/{ing._rule_dir(scratch / '.claude')}/**)" in cmd[cmd.index("--disallowedTools"):]
+    assert "git-commit --file" not in prompt and "svg-preview" not in prompt and "先抓到暫存資料夾" not in prompt
 
 
 def test_brand_new_library_gets_its_first_group(single, monkeypatch):

@@ -167,6 +167,9 @@ def main(argv: list[str] | None = None, cfg: Config | None = None) -> int:
     fi = sub.add_parser("fetch-image", help=L("把網頁上的一張圖(https)抓下來轉成 jpg,放進知識庫(或個人 WIKI 副本)頁面的 images/(攝入時用,不覆蓋)"))
     fi.add_argument("url")
     fi.add_argument("dest", help=L("Wiki_Pages/<群組>/images/<頁名>/<檔名>.jpg;個人 WIKI 副本給完整路徑"))
+    fp = sub.add_parser("fetch-page", help=L("把一個網頁(https)的整頁文字抓進攝入的暫存資料夾,分段讀(攝入時用,不覆蓋)"))
+    fp.add_argument("url")
+    fp.add_argument("dest", help=L("暫存資料夾裡 <檔名>.txt 的完整路徑"))
     sv = sub.add_parser("svg-preview", help=L("把知識庫 images/<頁名>/ 裡的 .svg 示意圖驗過內容後轉成 PNG,放進攝入的暫存資料夾(攝入時看圖用,只有 macOS)"))
     sv.add_argument("path", help=L(".svg 的完整路徑"))
     tg = sub.add_parser("tool-gaps", help=L("攝入工具缺口:近幾天被權限擋下的指令、claude 回報做不到的檢查"))
@@ -249,12 +252,17 @@ def main(argv: list[str] | None = None, cfg: Config | None = None) -> int:
             return 1
         return 0
     if args.cmd in WEB_TOOLS:
-        # 攝入的 claude 抓網頁上的圖:只寫公事庫與個人庫副本的 images/<頁名>/,下載與驗證都由 fetchimage 做(§6.2)
+        # 攝入的 claude 抓網頁上的圖:只寫公事庫與個人庫副本的 images/<頁名>/,下載與驗證都由 fetchimage 做(§6.2);
+        # 抓整頁文字:只寫暫存資料夾
         from .fetchimage import fetch_image
+        from .fetchpage import fetch_page
         from .pagetools import PageToolError
         stage = cfg.wiki_stage_dir if cfg.has_backfill else None
         wiki = cfg.repo(cfg.backfill_repo).repo_dir if cfg.has_backfill else None
         try:
+            if args.cmd == "fetch-page":
+                print(fetch_page(cfg.ingest_scratch_dir, args.url, args.dest))
+                return 0
             print(fetch_image(cfg.repo(cfg.target_repo).repo_dir, stage, wiki, args.url, args.dest,
                               scratch=cfg.ingest_scratch_dir))
         except PageToolError as e:

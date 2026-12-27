@@ -52,6 +52,16 @@ def is_page(rel: str) -> bool:
     return rel.startswith(ROOT) and rel.endswith(".md") and rel.rsplit("/", 1)[-1].casefold() not in NOT_PAGES
 
 
+def _exists(rc: RepoConfig, p: object) -> bool:
+    """這一頁在庫裡。p 是遠端來的或攝入回報的(不可信):先看寫法才碰磁碟——Windows 上 `\\\\主機\\…` 光是查有沒有就會連出去。"""
+    if not isinstance(p, str) or not is_page(p) or re.search(r"[\\:\x00]", p) or ".." in p.split("/"):
+        return False
+    try:
+        return (rc.repo_dir / p).is_file()
+    except (OSError, ValueError):       # 名字太長、含不成對的代理字元
+        return False
+
+
 def _dump(row: dict) -> str:
     return json.dumps(row, ensure_ascii=False, separators=(",", ":"))
 
@@ -130,8 +140,7 @@ def queue(cfg: Config, ledger: Ledger, sha: str, before: dict[str, str], reporte
             pages = changed_pages(rc, before[rc.key], reported)
         except IngestError as e:                  # git 一時出錯:退回用回報裡真的存在的頁,不然這筆永遠沒有紀錄
             log.warning(L("%s:收件紀錄查不到 commit 改了哪些頁,改用攝入回報的:%s"), rc.repo_dir.name, e)
-            pages = [p for p in dict.fromkeys(_said(reported))
-                     if is_page(p) and ".." not in p.split("/") and (rc.repo_dir / p).is_file()]
+            pages = [p for p in dict.fromkeys(_said(reported)) if _exists(rc, p)]
         if pages:
             waiting.append({"repo": rc.key, "row": {"sha256": sha, "pages": pages, "at": at}})
     _save(path, waiting)
@@ -164,9 +173,10 @@ def queue_same(cfg: Config, ledger: Ledger, sha: str, raw: Path) -> int:
             continue
         last = {r["sha256"]: r.get("pages") for r in rows}      # 同一份取最後一行,跟手機的讀法一樣
         for other, pages in last.items():
-            there = [p for p in pages if (rc.repo_dir / p).is_file()] if isinstance(pages, list) else []
-            first = ledger.raw_lookup(other)
-            if there and first and _content(Path(first)) == mine:
+            first = ledger.raw_lookup(other) if re.fullmatch(r"[0-9a-f]{64}", other) else None
+            if not first or not isinstance(pages, list) or _content(Path(first)) != mine:
+                continue
+            if there := [p for p in pages if _exists(rc, p)]:
                 new.append({"repo": rc.key, "row": {"sha256": sha, "pages": there, "at": _now()}})
                 break
     if new:

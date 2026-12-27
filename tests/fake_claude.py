@@ -27,6 +27,7 @@ FAKE_CLAUDE_STAGE  正常攝入之外(off:什麼都不改),照公事庫規則回
                     svg 另畫一張示意圖放 images/通用知識/、svg_leak 圖裡提到 甲公司、svg_graph 圖放在 知識圖譜/ 底下、
                     svg_loose 圖直接放在 Wiki_Pages/ 底下(不在 images/<頁名>/ 裡)、rules 在子資料夾放一份 CLAUDE.md、
                     jpg 放一張 fetch-image 抓的 .jpg 到 images/通用知識/、jpg_fake 同位置用 Write 寫一個文字假 .jpg
+FAKE_CLAUDE_CITE  回填的那一頁來源寫這個位置(好幾個用 | 隔開;要搭 FAKE_CLAUDE_STAGE)
 FAKE_CLAUDE_BREAK_WIKI_REMOTE  把個人 WIKI 的 origin 指到不存在的地方(回填寫回後推不上去)
 FAKE_CLAUDE_SHRINK  同一個 commit 裡順手改既有的 Wiki_Pages/大頁.md:cut 刪到剩 10 行、rewrite 整頁改寫成
                     75 行(淨刪 25 行、佔原檔 25%)、mv 原封不動改名成 搬走.md、rm 整個 git rm 掉 index.md
@@ -212,6 +213,8 @@ if stage_mode:
         (pages / "index.md").unlink()
     elif stage_mode == "cut":
         (pages / "長頁.md").write_text("".join(f"第 {i} 行\n" for i in range(5)), encoding="utf-8")
+    for where in filter(None, os.environ.get("FAKE_CLAUDE_CITE", "").split("|")):
+        body += f"\n> **來源**:`{where}`\n"
     (pages / "通用知識.md").write_text(body, encoding="utf-8")
     idx = pages / "index.md"
     if idx.exists():

@@ -291,8 +291,11 @@ class Ledger:
                 WHERE g.status = 'done' AND i.source IN ({', '.join('?' * len(sources))})
                 ORDER BY g.updated_at""", sources).fetchall()
 
-    def raw_lookup(self, sha256: str) -> str | None:
-        row = self._db.execute("SELECT path FROM raw_index WHERE sha256 = ? LIMIT 1", (sha256,)).fetchone()
+    def raw_lookup(self, sha256: str, first: Path | None = None) -> str | None:
+        """原件樹裡同內容的一份。兩棵樹都有(回填時複製過,§5.17)時先挑 first 底下的。"""
+        prefix = _dir_prefix(first) if first is not None else ""
+        row = self._db.execute("SELECT path FROM raw_index WHERE sha256 = ? ORDER BY substr(path, 1, ?) = ? DESC LIMIT 1",
+                               (sha256, len(prefix), prefix)).fetchone()
         return row[0] if row else None
 
     def count(self) -> int:

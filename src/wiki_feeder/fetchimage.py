@@ -19,6 +19,7 @@ import http.client
 import ipaddress
 import socket
 import ssl
+import threading
 import time
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlsplit
@@ -29,7 +30,7 @@ from .pagetools import PageToolError, page_path
 
 IMAGE_FETCH_MAX_BYTES = 10 * 1024 * 1024
 IMAGE_FETCH_MAX_MB = IMAGE_FETCH_MAX_BYTES // 1024 // 1024
-TOO_BIG = N_("圖太大(超過 {mb} MB),不抓")
+TOO_BIG = N_("檔案太大(超過 {mb} MB),不抓")
 IMAGE_FETCH_TIMEOUT = 30          # 秒:整次下載(含轉址)的時限
 IMAGE_FETCH_MAX_REDIRECTS = 5
 USER_AGENT = "wiki-feeder"
@@ -73,12 +74,20 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)  # type: ignore[attr-defined]
 
 
-def _https_get(host: str, ip: str, port: int, target: str, deadline: float) -> tuple[int, str | None, bytes]:
+def _https_get(host: str, ip: str, port: int, target: str, deadline: float,
+               accept: str = "image/*") -> tuple[int, str | None, bytes]:
     """一次 GET:回傳 (狀態碼, 轉址的 Location, 內容)。"""
     conn = _PinnedHTTPS(host, ip, port, max(1.0, deadline - time.monotonic()))
+    timer = None
     try:
-        conn.request("GET", target, headers={"User-Agent": USER_AGENT, "Accept": "image/*"})
+        conn.request("GET", target, headers={"User-Agent": USER_AGENT, "Accept": accept})
+        # 逾時是每次接收各算:標頭一個位元組一個位元組慢慢送,getresponse 可以拖很久。時間到就切斷連線。
+        # Windows 上對方完全不送時切不醒,要等那一次接收自己逾時:最壞約兩倍時限(2026-12-28 Windows 實測),不會無限等
+        timer = threading.Timer(max(0.0, deadline - time.monotonic()), _cut, (getattr(conn, "sock", None),))
+        timer.daemon = True
+        timer.start()
         resp = conn.getresponse()
+        _check_time(deadline)
         if 300 <= resp.status < 400:
             return resp.status, resp.getheader("Location"), b""
         if resp.status != 200:
@@ -92,18 +101,39 @@ def _https_get(host: str, ip: str, port: int, target: str, deadline: float) -> t
             body += chunk
             if len(body) > IMAGE_FETCH_MAX_BYTES:
                 raise _too_big()
-            if time.monotonic() > deadline:
-                raise PageToolError(L("下載超過 {s} 秒,放棄", s=IMAGE_FETCH_TIMEOUT))
+            _check_time(deadline)
+        _check_time(deadline)       # 被切斷的看起來像讀完了
+        if length and length.isdigit() and len(body) < int(length) and not getattr(resp, "chunked", False):
+            raise PageToolError(L("下載到一半斷了({got}/{want} 位元組)", got=len(body), want=length))
         return resp.status, None, bytes(body)
-    except (OSError, http.client.HTTPException) as e:
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        _check_time(deadline)
         raise PageToolError(L("連不上 {host}:{e}", host=host, e=e)) from e
     finally:
+        if timer is not None:
+            timer.cancel()
         conn.close()
+
+
+def _check_time(deadline: float) -> None:
+    if time.monotonic() >= deadline:
+        raise PageToolError(L("下載超過 {s} 秒,放棄", s=IMAGE_FETCH_TIMEOUT))
+
+
+def _cut(sock: socket.socket | None) -> None:
+    if sock is not None:
+        try:
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)      # 直接切底層:另一條執行緒正在讀,不碰 TLS 的狀態
+        except OSError:
+            pass
 
 
 def _split(url: str) -> tuple[str, int, str]:
     """網址 → (網域, 埠, 要送的路徑)。只收 https、不收帳號密碼。"""
-    parts = urlsplit(url.strip())
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError as e:
+        raise PageToolError(L("網址看不懂:{url}", url=url)) from e
     if parts.scheme.lower() != "https" or not parts.hostname:
         raise PageToolError(L("只收 https:// 開頭的網址:{url}", url=url))
     if parts.username or parts.password:

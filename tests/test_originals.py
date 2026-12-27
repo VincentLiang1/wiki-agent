@@ -862,3 +862,151 @@ def test_copy_only_with_two_repos_does_not_refetch_once_placed(two, monkeypatch)
     monkeypatch.setattr(originals, "run_net", lambda *a, **k: pytest.fail("放好了不該再連網"))
     r = originals.sync(c)
     assert not r.copied and not r.waiting and (c.orig_src / "g/a.pdf").exists()
+
+
+# -- 手機送公事庫、雲端同一趟也寫了個人庫:原件複製一份到頁面寫的位置(rawcopy.py,§5.17) ----------------------
+
+NOTE = "2026-12-27_223904_趨勢分析.md"
+
+
+def _page(c: Config, text: str) -> None:
+    """雲端 Claude 在個人庫推一頁。"""
+    cloud = c.repos[1].repo_dir.parent / "personal-cloud"
+    (cloud / "Wiki_Pages" / "投資").mkdir(parents=True, exist_ok=True)
+    (cloud / "Wiki_Pages" / "投資" / "123法則.md").write_text(text, encoding="utf-8")
+    _git(cloud, "add", "-A")
+    _git(cloud, "commit", "-qm", "page")
+    _git(cloud, "push", "-q", "origin", "master")
+
+
+def _inbox(c: Config, stem: str, text: str) -> None:
+    """手機送進公事庫、處理完刪掉的辨識文字(留在 git 歷史)。"""
+    cloud = c.repos[0].repo_dir.parent / "company-cloud"
+    (cloud / "_inbox").mkdir(exist_ok=True)
+    f = cloud / "_inbox" / f"{stem}.md"
+    f.write_text(text, encoding="utf-8")
+    _git(cloud, "add", "-A")
+    _git(cloud, "commit", "-qm", "Notetaker")
+    f.unlink()
+    _git(cloud, "add", "-A")
+    _git(cloud, "commit", "-qm", "done")
+    _git(cloud, "push", "-q", "origin", "master")
+
+
+@pytest.fixture
+def cited(two: Config) -> Config:
+    (_raw(two, "personal") / "投資").mkdir()
+    return replace(two, backfill_forbidden=("甲公司",))
+
+
+def test_phone_original_is_copied_where_the_personal_page_cites_it(cited):
+    put(cited.orig_src, f"AI/{NOTE}", "影片旁白".encode())
+    _filing(cited, "company", f"AI/{NOTE}")
+    _page(cited, f"> **來源**:`Raw_Sources\\投資\\{NOTE}`(待複製)\n")
+    r = two_rounds(cited)
+    assert not r.alerts
+    assert (_raw(cited, "personal") / "投資" / NOTE).read_text(encoding="utf-8") == "影片旁白"
+    assert (_raw(cited, "company") / "AI" / NOTE).exists()
+    assert json.loads((cited.state_dir / originals.STATE_FILE).read_text(encoding="utf-8"))["copies"] == {}
+
+
+def test_page_pushed_later_is_picked_up_and_unrelated_ones_expire(cited, monkeypatch):
+    """兩個庫分開推,個人庫那頁常晚幾分鐘:原件先到也要補得到;一直沒有頁寫它就不再找。"""
+    from wiki_feeder import rawcopy
+    put(cited.orig_src, f"AI/{NOTE}", "影片旁白".encode())
+    put(cited.orig_src, "AI/會議.md", "開會".encode())
+    _filing(cited, "company", f"AI/{NOTE}", "AI/會議.md")
+    two_rounds(cited)
+    assert not (_raw(cited, "personal") / "投資" / NOTE).exists()
+    _page(cited, f"`Raw_Sources\\投資\\{NOTE}`\n")
+    originals.sync(cited)                                             # 還沒到下一次:不連網
+    assert not (_raw(cited, "personal") / "投資" / NOTE).exists()
+    monkeypatch.setattr(rawcopy, "RETRY", 0)
+    monkeypatch.setattr(rawcopy, "GIVE_UP", 0)
+    assert not originals.sync(cited).alerts
+    assert (_raw(cited, "personal") / "投資" / NOTE).exists()
+    assert json.loads((cited.state_dir / originals.STATE_FILE).read_text(encoding="utf-8"))["copies"] == {}
+
+
+@pytest.mark.parametrize("name,inbox,copied", [("g.pdf", "公開講義", True), ("g.pdf", "甲公司報價", False), ("g.pdf", None, False)])
+def test_phone_pdf_is_checked_by_its_inbox_text(cited, name, inbox, copied):
+    """PDF、照片在這台沒有文字:用手機送的辨識文字(git 歷史)查;提到公司或查不到就不複製、寄信講清楚。"""
+    put(cited.orig_src, f"AI/{name}", b"%PDF")
+    if inbox is not None:
+        _inbox(cited, "g", inbox)
+    _filing(cited, "company", f"AI/{name}")
+    _page(cited, f"`Raw_Sources\\投資\\{name}`\n")
+    r = two_rounds(cited)
+    assert (_raw(cited, "personal") / "投資" / name).exists() is copied
+    assert bool(r.alerts) is not copied
+    if not copied:
+        assert "原件沒有複製過去" in r.alerts[0]
+
+
+def test_offline_while_looking_for_pages_does_not_lose_the_original(cited, monkeypatch):
+    from wiki_feeder import rawcopy
+    put(cited.orig_src, f"AI/{NOTE}", b"x")
+    _filing(cited, "company", f"AI/{NOTE}")
+    monkeypatch.setattr(rawcopy, "catch_up", lambda *a: (_ for _ in ()).throw(OSError("Could not resolve host")))
+    r = two_rounds(cited)
+    assert r.moved == [f"AI/{NOTE}"] and not r.alerts
+    st = json.loads((cited.state_dir / originals.STATE_FILE).read_text(encoding="utf-8"))
+    assert list(st["copies"]) == [f"AI/{NOTE}"]
+
+
+FAILED_OCR = "---\nlossy_kinds: [ocr_failed]\n---\n\n# 照片\n\n〔這張照片的文字沒有辨識出來〕\n"
+
+
+def test_phone_photo_without_recognised_text_is_not_copied(cited):
+    """辨識失敗時手機照樣送一份只有標題與註記的 md:不是「查過、沒有公司字眼」。"""
+    put(cited.orig_src, "AI/g.jpg", b"jpg")
+    _inbox(cited, "g", FAILED_OCR)
+    _filing(cited, "company", "AI/g.jpg")
+    _page(cited, "`Raw_Sources\\投資\\g.jpg`\n")
+    r = two_rounds(cited)
+    assert not (_raw(cited, "personal") / "投資" / "g.jpg").exists()
+    assert len(r.alerts) == 1 and "沒有文字可以檢查" in r.alerts[0]
+
+
+@pytest.mark.parametrize("page,why", [
+    (f"`Raw_Sources\\沒有的群組\\{NOTE}`", "那個位置不能放"),
+    ("".join(f"`Raw_Sources\\投資\\d{i}\\{NOTE}`\n" for i in range(50)), "一次寫了 50 個")])
+def test_unusable_or_many_places_get_one_alert_and_no_copies(cited, page, why):
+    """頁面是照不可信的內容寫的:寫幾個位置就複製幾份的話,一份大錄音能塞滿磁碟。"""
+    put(cited.orig_src, f"AI/{NOTE}", "旁白".encode())
+    _filing(cited, "company", f"AI/{NOTE}")
+    _page(cited, page)
+    r = two_rounds(cited)
+    assert not list(_raw(cited, "personal").rglob(NOTE))
+    assert len(r.alerts) == 1 and why in r.alerts[0] and len(r.alerts[0]) < 1000
+
+
+def test_one_failing_original_does_not_lose_the_others(cited, monkeypatch):
+    """一份查 git 出錯:它留著下次再試,別份照樣複製、警示照樣寄。"""
+    for n in ("a.md", "b.md", "c.md"):
+        put(cited.orig_src, f"AI/{n}", ("甲公司" if n == "a.md" else "公開").encode())
+    _filing(cited, "company", "AI/a.md", "AI/b.md", "AI/c.md")
+    _page(cited, "".join(f"`Raw_Sources\\投資\\{n}`\n" for n in ("a.md", "b.md", "c.md")))
+    real = originals.Filing.git
+
+    def git(self, rc, *args):
+        if args[0] == "grep" and "b.md" in args:
+            raise OSError("timeout")
+        return real(self, rc, *args)
+    monkeypatch.setattr(originals.Filing, "git", git)
+    r = two_rounds(cited)
+    assert len(r.alerts) == 1 and "a.md" in r.alerts[0]
+    assert [p.name for p in _raw(cited, "personal").rglob("*.md")] == ["c.md"]
+    state = json.loads((cited.state_dir / originals.STATE_FILE).read_text(encoding="utf-8"))
+    assert list(state["copies"]) == ["AI/b.md"]
+
+
+def test_waiting_list_is_saved_before_the_cloud_copy_is_deleted(cited, monkeypatch):
+    """刪掉雲端那份之後、狀態存檔之前斷電:再也沒人記得要複製它。"""
+    put(cited.orig_src, f"AI/{NOTE}", b"x")
+    _filing(cited, "company", f"AI/{NOTE}")
+    seen = []
+    monkeypatch.setattr(originals, "_move_out", lambda *a: seen.append(
+        list(json.loads((cited.state_dir / originals.STATE_FILE).read_text(encoding="utf-8"))["copies"])))
+    two_rounds(cited)
+    assert seen and seen[0] == [f"AI/{NOTE}"]

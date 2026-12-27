@@ -36,6 +36,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import rawcopy
 from .config import Config, RepoConfig, paths_overlap
 from .i18n import N_, L
 from .inboxes import _ignored as ignored
@@ -243,23 +244,30 @@ class Filing:
         self._lists: dict[str, set[str]] | None = None
         self._why = ""
 
-    def _git(self, rc: RepoConfig, *args: str) -> str:
+    def git(self, rc: RepoConfig, *args: str) -> str:
         r = run_net(["git", "-c", "core.quotePath=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", *args],
                     FILING_TIMEOUT, cwd=rc.repo_dir, text=True, encoding="utf-8", errors="replace",
                     env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
-        if r.returncode != 0:
+        if r.returncode != 0 and not (args[0] == "grep" and r.returncode == 1):      # grep 回 1 = 沒有一行符合
             raise OSError((r.stderr or r.stdout).strip())
         return r.stdout
 
-    def _read(self, rc: RepoConfig) -> set[str]:
-        self._git(rc, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin",
+    def fetch(self, rc: RepoConfig) -> str:
+        """抓這個庫最新的內容進自己的 ref,回傳 ref 名。"""
+        if self.beat is not None:
+            self.beat()
+        self.git(rc, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin",
                   f"+refs/heads/{rc.branch}:{FILING_REF}")
-        if not self._git(rc, "ls-tree", "--name-only", FILING_REF, "--", FILING).strip():
+        return FILING_REF
+
+    def _read(self, rc: RepoConfig) -> set[str]:
+        self.fetch(rc)
+        if not self.git(rc, "ls-tree", "--name-only", FILING_REF, "--", FILING).strip():
             return set()          # 這個庫還沒收過手機送的
-        if int(self._git(rc, "cat-file", "-s", f"{FILING_REF}:{FILING}")) > FILING_MAX:
+        if int(self.git(rc, "cat-file", "-s", f"{FILING_REF}:{FILING}")) > FILING_MAX:
             raise OSError(L("{file} 太大,不讀", file=FILING))
         out = set()
-        for line in self._git(rc, "show", f"{FILING_REF}:{FILING}").split("\n"):
+        for line in self.git(rc, "show", f"{FILING_REF}:{FILING}").split("\n"):
             try:
                 out.add(nfc(json.loads(line)["file"]))
             except (ValueError, KeyError, TypeError, RecursionError):   # RecursionError:一行上萬個 `[`
@@ -272,8 +280,6 @@ class Filing:
         if self._lists is None and not self._why:
             lists = {}
             for rc in self.repos:
-                if self.beat is not None:
-                    self.beat()
                 try:
                     lists[rc.key] = self._read(rc)
                 except OSError as e:
@@ -387,19 +393,26 @@ def sync(cfg: Config, beat: Callable[[], None] | None = None) -> OrigReport:
         rep.alerts += [L("原件同步:本機原件資料夾 {dest} 不存在,先不同步", dest=d) for d in missing]
         return rep
     filing = Filing(cfg, beat)
+    copies = st.setdefault("copies", {})      # 公事庫收的,等著看個人庫的頁有沒有寫它(rawcopy.py,§5.17)
     for s in live:
         st["sources"][str(s.root)] = _sync_source(cfg, s, dests, st["sources"].get(str(s.root)) or {}, rep, beat,
-                                                 filing)
+                                                 filing, copies, lambda: _save_state(cfg, st))
     keep = {str(s.root) for s in srcs}
     st["sources"] = {k: v for k, v in st["sources"].items() if k in keep}
-    _save_state(cfg, st)
+    _save_state(cfg, st)      # 先存:下面要連網,當掉不可讓已放好的原件重來
+    if copies:
+        try:
+            rep.alerts += rawcopy.catch_up(cfg, copies, filing)
+        except OSError as e:
+            log.warning(L("原件同步:看不到個人 WIKI 的頁有沒有寫到新原件,下一次再試:%s"), e)
+        _save_state(cfg, st)
     if rep.copied or rep.moved:
         log.info(L("原件同步:複製 %d 份、移到本機並刪掉雲端那份 %d 份"), len(rep.copied), len(rep.moved))
     return rep
 
 
 def _sync_source(cfg: Config, src: Source, dests: dict[str, Path], files: dict, rep: OrigReport,
-                 beat: Callable[[], None] | None, filing: Filing) -> dict:
+                 beat: Callable[[], None] | None, filing: Filing, copies: dict, save: Callable[[], None]) -> dict:
     """一個來源一輪;回傳這個來源的新狀態(只留這輪還看得到的檔)。"""
     found, stubs, errors = scan(src.root, cfg.raw_skip_dirs)
     for e in errors:
@@ -420,7 +433,7 @@ def _sync_source(cfg: Config, src: Source, dests: dict[str, Path], files: dict, 
             beat()
             last = time.monotonic()
         try:
-            _one(cfg, src, path, rel, dests, files, receipts, rep, filing)
+            _one(cfg, src, path, rel, dests, files, receipts, rep, filing, copies, save)
         except FileNotFoundError:
             files.pop(rel, None)          # 列檔之後才被刪(使用者在「檔案」App 刪了、App 剛歸位搬走)
         except (OSError, ValueError) as e:
@@ -455,7 +468,7 @@ def _which(rel: str, sha: str, dests: dict[str, Path], prev: dict, filing: Filin
 
 
 def _one(cfg: Config, src: Source, path: Path, rel: str, dests: dict[str, Path], files: dict, receipts: Receipts,
-         rep: OrigReport, filing: Filing) -> None:
+         rep: OrigReport, filing: Filing, copies: dict, save: Callable[[], None]) -> None:
     s = os.lstat(path)
     if not stat.S_ISREG(s.st_mode):
         return
@@ -491,6 +504,10 @@ def _one(cfg: Config, src: Source, path: Path, rel: str, dests: dict[str, Path],
         files[rel] = known
         return
     files[rel] = {**known, "to": placed.name, "dest": _dest_key(placed)}
+    if repo == cfg.target_repo and rawcopy.personal_repo(cfg) is not None:
+        rawcopy.queue(copies, placed, rel)
+        if cfg.orig_delete:
+            save()        # 先記再刪:雲端那份刪了、狀態還沒存就當掉的話,再也沒人記得要複製它
     if cfg.orig_delete:
         _move_out(src, path, rel, placed, sha, receipts, rep)
 
