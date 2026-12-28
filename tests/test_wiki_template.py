@@ -113,6 +113,13 @@ def test_index_headings_match_the_rules(tmp_path):
         assert len(heads) == 2 and all(f"`{h}`" in rules for h in heads)
 
 
+@pytest.mark.parametrize("lang, rule", [("zh-Hant", "固定 10 筆"), ("en", "always 10 entries"), ("zh-Hans", "固定 10 条")])
+def test_recent_changes_keeps_ten_entries(lang, rule):
+    """新建的知識庫「最近異動」固定 10 筆,三語一致、跟手機 App 建的庫一樣(使用者 2026-12-28)。"""
+    t = wikitemplate.TEMPLATES[lang]
+    assert rule in t and not re.search(r"\b20 (筆|条|entries)", t)
+
+
 MANUAL = {"zh-Hant": ("把檔搬到 `{{RAW}}群組/`", "本檔後面的段落另外允許的檔"),
           "en": ("move the file to `{{RAW}}group/`", "files that later sections of this file allow"),
           "zh-Hans": ("把文件移到 `{{RAW}}分组/`", "本文件后面的段落另外允许的文件")}

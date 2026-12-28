@@ -46,7 +46,7 @@ ZH_HANT = """# LLM Wiki 的規則
 
 ## index.md
 
-- 最上面 `## 最近異動`:固定 20 筆、最新的在上,一行 `- [群組/頁名](群組/頁名.md)`。只收這次**內容有實質變動**的頁;已經在列的移到最上、不重複;純搬動、格式修正、只多了連結的不收
+- 最上面 `## 最近異動`:固定 10 筆、最新的在上,一行 `- [群組/頁名](群組/頁名.md)`。只收這次**內容有實質變動**的頁;已經在列的移到最上、不重複;純搬動、格式修正、只多了連結的不收
 - 下面 `## 頁面列表`:照群組分段(`### 群組`),每頁一行 `- [頁名](群組/頁名.md) — 來源 YYYY-MM:摘要`。來源寫單位、人物或會議名(沒有就省略),年月寫西元、不寫日。摘要約 60~120 字、最多 200 字,講這頁跟別頁不同的地方,不要只是列目錄
 - 頁面改名或刪除時,index 與所有連到它的頁一起改
 
@@ -112,7 +112,7 @@ This folder is a personal knowledge base built with the LLM Wiki pattern. You ar
 
 ## index.md
 
-- At the top, `## Recent changes`: always 20 entries, newest first, one line `- [group/Page name](group/page-name.md)`. List only pages whose **content really changed** in this run; move an entry already listed to the top instead of repeating it; skip pages that were only moved, reformatted or given new links
+- At the top, `## Recent changes`: always 10 entries, newest first, one line `- [group/Page name](group/page-name.md)`. List only pages whose **content really changed** in this run; move an entry already listed to the top instead of repeating it; skip pages that were only moved, reformatted or given new links
 - Below it, `## Pages`: sections by group (`### group`), one line per page `- [Page name](group/page-name.md) - Source YYYY-MM: summary`. The source is the organization, person or meeting (omit it if there is none); give year and month, not the day. Keep the summary to about 25 to 50 words, 80 at most, and say what sets this page apart instead of listing its contents
 - When a page is renamed or deleted, update the index and every page that links to it
 
@@ -178,7 +178,7 @@ ZH_HANS = """# LLM Wiki 的规则
 
 ## index.md
 
-- 最上面 `## 最近变动`:固定 20 条、最新的在上,一行 `- [分组/页名](分组/页名.md)`。只收这次**内容有实质变动**的页;已经在列的移到最上、不重复;纯搬动、格式修正、只多了链接的不收
+- 最上面 `## 最近变动`:固定 10 条、最新的在上,一行 `- [分组/页名](分组/页名.md)`。只收这次**内容有实质变动**的页;已经在列的移到最上、不重复;纯搬动、格式修正、只多了链接的不收
 - 下面 `## 页面列表`:按分组分段(`### 分组`),每页一行 `- [页名](分组/页名.md) — 来源 YYYY-MM:摘要`。来源写单位、人物或会议名(没有就省略),年月写公元、不写日。摘要约 60~120 字、最多 200 字,讲这页跟别页不同的地方,不要只是列目录
 - 页面改名或删除时,index 与所有链接到它的页一起改
 

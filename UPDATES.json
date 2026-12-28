@@ -1,5 +1,13 @@
 [
  {
+  "source": "7ab79cf",
+  "date": "2026-12-28",
+  "needs_human": false,
+  "zh-Hant": "- 之後新建的知識庫,目錄頁(index.md)最上面的「最近異動」固定列 10 筆,原本是 20 筆;已經建好的知識庫不會變\n- 不必做任何事;有開自動更新的會自己更新",
+  "zh-Hans": "- 之后新建的知识库,目录页(index.md)最上面的“最近变动”固定列 10 条,原本是 20 条;已经建好的知识库不会变\n- 不必做任何事;有开自动更新的会自己更新",
+  "en": "- In knowledge bases you create from now on, \"Recent changes\" at the top of the index page (index.md) lists 10 entries instead of 20. Knowledge bases you already have stay the same\n- Nothing for you to do; with automatic updates on, it updates itself"
+ },
+ {
   "source": "fabe262",
   "date": "2026-12-28",
   "needs_human": false,

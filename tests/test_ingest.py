@@ -1262,6 +1262,21 @@ def test_merge_recent_keeps_moved_up_entry_and_refuses_unknown_layout():
     assert merge_recent(INDEX, up, mine + "\n## 最近異動\n") is None
 
 
+@pytest.mark.parametrize("n", [10, 20])
+def test_merge_recent_keeps_the_length_the_library_already_uses(n):
+    """新建的庫固定 10 筆、以前的庫 20 筆(使用者 2026-12-28 起新庫改 10):筆數不寫死在程式裡,
+    兩邊各推一筆、合完還是原來的筆數,最舊的擠掉。"""
+    from wiki_feeder.ingest import merge_recent
+
+    def index(entries: list[str]) -> str:
+        return "# index\n\n## 最近異動\n\n" + "".join(entries) + "\n## 頁面列表\n\n- [a](甲/a.md) — a\n"
+
+    old = [f"- [甲/p{i}](甲/p{i}.md)\n" for i in range(n)]
+    there, here = "- [乙/there](乙/there.md)\n", "- [乙/here](乙/here.md)\n"
+    out = merge_recent(index(old), index([there, *old[:-1]]), index([here, *old[:-1]]))
+    assert out == index([here, there, *old[:-2]])
+
+
 def test_merge_recent_page_list_inserts_dedupe_and_refuse_two_summaries_of_one_page():
     from wiki_feeder.ingest import merge_recent
 
