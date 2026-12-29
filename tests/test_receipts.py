@@ -100,6 +100,74 @@ def test_only_pages_the_commit_really_changed_and_never_the_index(on):
     assert sorted(receipts.changed_pages(rc, before, [])) == sorted(["Wiki_Pages/g/a.md", "Wiki_Pages/g/順手改.md"])
 
 
+def test_the_page_that_gained_most_lines_comes_first(on):
+    """手機照 pages 的順序列:主要的那頁(加最多行)在最上面,一樣多的照路徑順序;檔名是中文也算得對。
+    刪很多行、只加一行的不算主要(2026-12-29:字母序把只補一行連結的頁排在新建的那頁前面)。"""
+    repo, rc = on["fwiki"], on["cfg"].repos[0]
+
+    def write(name: str, lines: int) -> None:
+        (repo / "Wiki_Pages/g").mkdir(parents=True, exist_ok=True)
+        (repo / f"Wiki_Pages/g/{name}.md").write_text("".join(f"{name}{i}\n" for i in range(lines)), encoding="utf-8")
+
+    write("a刪很多", 50)
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "x", cwd=repo)
+    before = git("rev-parse", "HEAD", cwd=repo).strip()
+    (repo / "Wiki_Pages/g/a刪很多.md").write_text("改成一行\n", encoding="utf-8")
+    for name, n in (("b", 9), ("c", 1), ("主要", 91)):
+        write(name, n)
+    (repo / "Wiki_Pages/g/怪檔.md").write_bytes(b"\0\0")       # git 當成二進位,行數寫 `-`
+    (repo / "Wiki_Pages/g/d.md").write_bytes("中文內容\n".encode("big5"))      # 不是 UTF-8:整筆紀錄不可因此寫不成
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "y", cwd=repo)
+    want = [f"Wiki_Pages/g/{n}.md" for n in ("主要", "b", "a刪很多", "c", "d", "怪檔")]
+    assert receipts.changed_pages(rc, before, []) == want
+    assert receipts.changed_pages(rc, before, [{"path": p} for p in sorted(want)]) == want
+
+
+LINKS = ["- [主要](主要.md) — 進階：這次新建的那場", "- ★ [g/主要](../g/主要.md#一節) — 對比：同一件事", "- [主要](主要.md)",
+         "- [Main](main.md) - further: a later meeting", "- [主要](主要.md) — 进阶：后来那场"]
+CONTENT = ["- **12/23 年末展望會**改到下午,見[主要](主要.md)", "- [主要](主要.md) 決定改用新合約,金額 30 萬", "一段新的內文"]
+
+
+@pytest.mark.parametrize("line, listed", [(x, False) for x in LINKS] + [(x, True) for x in CONTENT])
+def test_pages_that_only_gained_a_related_link_are_left_out(on, line, listed):
+    """只補了相關連結的頁不列;條列內文夾連結的是內容、照列。檔名含 [ ] 的不會連別頁(a1)的改動一起算。"""
+    repo, rc = on["fwiki"], on["cfg"].repos[0]
+    g = repo / "Wiki_Pages/g"
+    g.mkdir(parents=True, exist_ok=True)
+    (g / "a[1].md").write_text("# a\n\n更新日期：2026-12-01\n\n內文\n", encoding="utf-8")
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "x", cwd=repo)
+    before = git("rev-parse", "HEAD", cwd=repo).strip()
+    (g / "a[1].md").write_text(f"# a\n\n更新日期：2026-12-29\n\n內文\n\n## 相關頁面\n\n{line}\n", encoding="utf-8")
+    (g / "主要.md").write_text("主要\n" * 30, encoding="utf-8")
+    (g / "a1.md").write_text("新的一頁\n", encoding="utf-8")
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "y", cwd=repo)
+    want = ["Wiki_Pages/g/主要.md"] + (["Wiki_Pages/g/a[1].md"] if listed else []) + ["Wiki_Pages/g/a1.md"]
+    assert receipts.changed_pages(rc, before, []) == want
+
+
+def test_main_page_stays_even_if_only_links_and_deleted_text_counts_as_content(on):
+    """每一頁都只有連結:主要的那頁還是留(不然手機點不到);刪掉一段內文的是改了內容,照列。"""
+    repo, rc = on["fwiki"], on["cfg"].repos[0]
+    g = repo / "Wiki_Pages/g"
+    g.mkdir(parents=True, exist_ok=True)
+    for n in "ab":
+        (g / f"{n}.md").write_text("一段內文\n", encoding="utf-8")
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "x", cwd=repo)
+    before = git("rev-parse", "HEAD", cwd=repo).strip()
+    (g / "a.md").write_text("一段內文\n- [x](x.md)\n", encoding="utf-8")
+    (g / "b.md").write_text("一段內文\n- [x](x.md)\n- [y](y.md)\n", encoding="utf-8")
+    git("commit", "-q", "-am", "y", cwd=repo)
+    assert receipts.changed_pages(rc, before, []) == ["Wiki_Pages/g/b.md"]
+    (g / "a.md").write_text("- [x](x.md)\n", encoding="utf-8")
+    git("commit", "-q", "-am", "z", cwd=repo)
+    assert receipts.changed_pages(rc, before, []) == ["Wiki_Pages/g/b.md", "Wiki_Pages/g/a.md"]
+
+
 def test_failed_write_does_not_fail_the_ingest_and_is_retried(on, monkeypatch):
     """紀錄寫不成:那筆照樣完成、庫回到乾淨(不然下一輪整輪不攝入),下一輪補上、不重複。"""
     import wiki_feeder.ingest as ing

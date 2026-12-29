@@ -26,6 +26,7 @@ from pathlib import Path
 from .config import Config, RepoConfig
 from .i18n import L
 from .ledger import Ledger
+from .proc import run_net
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +39,13 @@ WRITING_FILE = "receipts_writing.json"          # {庫的代號: 動手前的 HE
 MAX_BYTES = 5 * 1024 * 1024                     # 跟手機的上限一樣:超過的手機當成沒有,這邊也不讀(遠端來的,不可信)
 ALERT_AFTER = timedelta(days=1)                 # 排著這麼久還寫不進去就寄信
 NOT_PAGES = ("index.md", "readme.md")
+# 只補相關連結的一行:`- [頁](頁.md)`,後面沒字、或照庫的規則接「— 類型：一句話」(三語的類型,wikitemplate.py)。
+# 條列內文夾連結的不是這個樣子,算內容;認不得的一律算內容(寧可多列)
+_LINK_LINE = re.compile(r"\s*[-*+]\s+(?:★\s*)?\[[^\]]*\]\([^)]+\.md(?:#[^)]*)?\)\s*(?:[—–-]+\s*"
+                        r"(?:基礎|進階|對比|對立|基础|进阶|对比|对立|basics|further|comparison|opposing)\s*[:：].*)?", re.I)
+# 跟著連結一起動的:這一區的標題、分隔線、只有日期的更新日期
+_LINK_TRIM = re.compile(r"\s*|---+\s*|#{2,6}\s*(?:相關(?:頁面|連結)|相关(?:页面|链接)|延伸閱讀|延伸阅读|Related pages)\s*"
+                        r"|\W*(?:更新日期|最後更新|最后更新|更新|updated|last updated)\W*\d{4}[-/]\d{1,2}[-/]\d{1,2}\W*", re.I)
 
 
 def _nfc(s: str) -> str:
@@ -113,14 +121,34 @@ def _said(reported: list) -> list[str]:
     return out
 
 
+def _only_links(rc: RepoConfig, before: str, page: str) -> bool:
+    """這一頁這次加的、刪的每一行都只是相關連結。"""
+    from .ingest import NET_TIMEOUT, IngestError
+    # 不經 git():手動放的 Big5 頁解不開,Mac 丟例外、Windows 是 stdout 變 None,整筆紀錄就寫不成。
+    # 換成替代字元,對不上連結的樣子就算改了內容
+    r = run_net(["git", "diff", "-U0", "--no-renames", "--no-ext-diff", before, "HEAD", "--", f":(literal){page}"],
+                NET_TIMEOUT, cwd=rc.repo_dir, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        raise IngestError(L("git {args}({repo})失敗:{err}", args="diff", repo=rc.repo_dir.name, err=r.stderr.strip()))
+    body = r.stdout.partition("\n@@")[2].split("\n")[1:]
+    return all(_LINK_LINE.fullmatch(x[1:]) or _LINK_TRIM.fullmatch(x[1:]) for x in body if x[:1] in ("+", "-"))
+
+
 def changed_pages(rc: RepoConfig, before: str, reported: list) -> list[str]:
     """這一筆寫進的頁:攝入回報的、而且 commit 真的改到、檔案還在的(回報是不可信的輸出)。
-    一頁都對不上(沒交回報、路徑寫錯)就用 commit 改到的全部內容頁。"""
+    一頁都對不上(沒交回報、路徑寫錯)就用 commit 改到的全部內容頁。
+
+    加進最多行的排第一:手機照這個順序列,主要的那頁要在最上面;一樣多的照路徑順序。
+    其他頁只補了相關連結的不列(都是使用者 2026-12-29)。"""
     from .ingest import git
-    names = git(rc.repo_dir, "diff", "-z", "--no-renames", "--name-only", "--diff-filter=d", before, "HEAD").split("\0")
-    changed = [p for p in map(_nfc, names) if is_page(p)]
+    stat_out = git(rc.repo_dir, "diff", "-z", "--no-renames", "--numstat", "--diff-filter=d", before, "HEAD")
+    rows = [x.split("\t", 2) for x in stat_out.split("\0") if x.count("\t") >= 2]      # 加的行數、刪的行數、路徑
+    rows.sort(key=lambda r: -int(r[0]) if r[0].isdigit() else 0)      # git 當成二進位的寫 `-`:算 0 行
+    changed = [r for r in rows if is_page(_nfc(r[2]))]
     said = _said(reported)
-    return [p for p in changed if p in said] or changed
+    pages = [r for r in changed if _nfc(r[2]) in said] or changed
+    # 第一頁一定留;二進位的看不出改了什麼,也留
+    return [_nfc(p) for i, (added, _, p) in enumerate(pages) if i == 0 or added == "-" or not _only_links(rc, before, p)]
 
 
 def wanted(cfg: Config, rc: RepoConfig) -> bool:

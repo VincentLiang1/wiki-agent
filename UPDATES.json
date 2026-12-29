@@ -1,5 +1,13 @@
 [
  {
+  "source": "f5f90b2",
+  "date": "2026-12-29",
+  "needs_human": false,
+  "zh-Hant": "- 手機的會議助手列出「這份檔寫進了哪些筆記頁」時,主要的那一頁排在最上面;只是補了一行相關連結的頁不再列出來。知識庫有接 GitHub、用手機送檔的才看得到,之後新整理的檔開始適用\n- 不必做任何事;有開自動更新的會自己更新",
+  "zh-Hans": "- 手机的会议助手列出“这份文件写进了哪些笔记页”时,主要的那一页排在最上面;只是补了一行相关链接的页不再列出来。知识库有接 GitHub、用手机发送文件的才看得到,之后新整理的文件开始适用\n- 不必做任何事;有开自动更新的会自己更新",
+  "en": "- When the Notetaker app on your phone lists the note pages a file went into, the main page now comes first, and pages that only gained a related link are no longer listed. You'll see this if your knowledge base is on GitHub and you send files from your phone; it applies to files processed from now on\n- Nothing for you to do; with automatic updates on, it updates itself"
+ },
+ {
   "source": "7ab79cf",
   "date": "2026-12-28",
   "needs_human": false,
