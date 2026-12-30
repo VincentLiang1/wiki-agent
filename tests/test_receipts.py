@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -131,8 +132,8 @@ CONTENT = ["- **12/23 年末展望會**改到下午,見[主要](主要.md)", "- 
 
 
 @pytest.mark.parametrize("line, listed", [(x, False) for x in LINKS] + [(x, True) for x in CONTENT])
-def test_pages_that_only_gained_a_related_link_are_left_out(on, line, listed):
-    """只補了相關連結的頁不列;條列內文夾連結的是內容、照列。檔名含 [ ] 的不會連別頁(a1)的改動一起算。"""
+def test_pages_that_only_gained_a_related_link_come_last(on, line, listed):
+    """只補了相關連結的頁也列、排最後;條列內文夾連結的是內容、照行數排。檔名含 [ ] 的不會連別頁(a1)的改動一起算。"""
     repo, rc = on["fwiki"], on["cfg"].repos[0]
     g = repo / "Wiki_Pages/g"
     g.mkdir(parents=True, exist_ok=True)
@@ -145,12 +146,12 @@ def test_pages_that_only_gained_a_related_link_are_left_out(on, line, listed):
     (g / "a1.md").write_text("新的一頁\n", encoding="utf-8")
     git("add", "-A", cwd=repo)
     git("commit", "-q", "-m", "y", cwd=repo)
-    want = ["Wiki_Pages/g/主要.md"] + (["Wiki_Pages/g/a[1].md"] if listed else []) + ["Wiki_Pages/g/a1.md"]
-    assert receipts.changed_pages(rc, before, []) == want
+    rest = ["Wiki_Pages/g/a[1].md", "Wiki_Pages/g/a1.md"]
+    assert receipts.changed_pages(rc, before, []) == ["Wiki_Pages/g/主要.md", *(rest if listed else rest[::-1])]
 
 
-def test_main_page_stays_even_if_only_links_and_deleted_text_counts_as_content(on):
-    """每一頁都只有連結:主要的那頁還是留(不然手機點不到);刪掉一段內文的是改了內容,照列。"""
+def test_all_links_keeps_the_order_and_deleted_text_counts_as_content(on):
+    """每一頁都只有連結:照行數排;刪掉一段內文的是改了內容,排前面。"""
     repo, rc = on["fwiki"], on["cfg"].repos[0]
     g = repo / "Wiki_Pages/g"
     g.mkdir(parents=True, exist_ok=True)
@@ -162,10 +163,31 @@ def test_main_page_stays_even_if_only_links_and_deleted_text_counts_as_content(o
     (g / "a.md").write_text("一段內文\n- [x](x.md)\n", encoding="utf-8")
     (g / "b.md").write_text("一段內文\n- [x](x.md)\n- [y](y.md)\n", encoding="utf-8")
     git("commit", "-q", "-am", "y", cwd=repo)
-    assert receipts.changed_pages(rc, before, []) == ["Wiki_Pages/g/b.md"]
+    assert receipts.changed_pages(rc, before, []) == ["Wiki_Pages/g/b.md", "Wiki_Pages/g/a.md"]
     (g / "a.md").write_text("- [x](x.md)\n", encoding="utf-8")
     git("commit", "-q", "-am", "z", cwd=repo)
-    assert receipts.changed_pages(rc, before, []) == ["Wiki_Pages/g/b.md", "Wiki_Pages/g/a.md"]
+    assert receipts.changed_pages(rc, before, []) == ["Wiki_Pages/g/a.md", "Wiki_Pages/g/b.md"]
+
+
+def test_a_page_with_only_links_never_outranks_the_edited_one(on):
+    """補了五行連結的頁比只改一行金額的那頁加得多:它排最後,主要的是改了內容的那頁。特製的超長行很快就看完。"""
+    repo, rc = on["fwiki"], on["cfg"].repos[0]
+    g = repo / "Wiki_Pages/g"
+    g.mkdir(parents=True, exist_ok=True)
+    for n in ("主要", "旁邊", "長行"):
+        (g / f"{n}.md").write_text("金額 100\n", encoding="utf-8")
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "x", cwd=repo)
+    before = git("rev-parse", "HEAD", cwd=repo).strip()
+    (g / "主要.md").write_text("金額 200\n", encoding="utf-8")
+    (g / "旁邊.md").write_text("金額 100\n" + "".join(f"- [x](x{i}.md)\n" for i in range(5)), encoding="utf-8")
+    (g / "怪檔.md").write_bytes(b"\0\0")            # 二進位的看不出改了什麼:當成改了內容
+    git("add", "-A", cwd=repo)
+    (g / "長行.md").write_text("金額 100\n- [a](" + ".md#" * 60000 + "\n", encoding="utf-8")
+    git("commit", "-q", "-am", "y", cwd=repo)
+    began = time.monotonic()
+    assert receipts.changed_pages(rc, before, []) == [f"Wiki_Pages/g/{n}.md" for n in ("主要", "長行", "怪檔", "旁邊")]
+    assert time.monotonic() - began < 5
 
 
 def test_failed_write_does_not_fail_the_ingest_and_is_retried(on, monkeypatch):

@@ -1,5 +1,13 @@
 [
  {
+  "source": "a26ba7e",
+  "date": "2026-12-30",
+  "needs_human": false,
+  "zh-Hant": "- 知識庫有接 GitHub 的:手機、雲端排程和這台電腦差不多同時在「名詞校正表」加名字時,兩邊加的都會保留,不再停下來等人處理。同一個聽錯的名字兩邊給了不同的正確寫法時,留這台電腦的,並在摘要信裡告訴你留了哪個、沒用哪個\n- 不必做任何事;有開自動更新的會自己更新",
+  "zh-Hans": "- 知识库有接 GitHub 的:手机、云端定时任务和这台电脑差不多同时在“名词校正表”加名字时,两边加的都会保留,不再停下来等人处理。同一个听错的名字两边给了不同的正确写法时,留这台电脑的,并在摘要邮件里告诉你留了哪个、没用哪个\n- 不必做任何事;有开自动更新的会自己更新",
+  "en": "- If your knowledge base is on GitHub: when your phone, the scheduled cloud run and this computer add names to the name-correction table at about the same time, everything added on both sides is now kept instead of stopping to wait for you. If the two sides gave different correct spellings for the same misheard name, this computer's is kept, and the summary email tells you which one was kept and which was not used\n- Nothing for you to do; with automatic updates on, it updates itself"
+ },
+ {
   "source": "f5f90b2",
   "date": "2026-12-29",
   "needs_human": false,

@@ -46,6 +46,7 @@ import shlex
 import subprocess
 import tempfile
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
@@ -215,14 +216,14 @@ _SCOPE_FORCED = ("- ⚠️ 使用者投遞到收件匣的「" + PERSONAL_INBOX_D
                  "personal,本庫什麼都不改、不 commit\n")
 MANAGED_DENY = ["Bash(git add:*)", "Bash(git commit:*)"]
 # 代管的庫連 git-add／git-commit 子命令也不給(permission_flags 從 tools_allow 拿掉;子命令本身也拒絕)
-# 程式代管的庫(朋友)才給:名詞校正表由攝入的 claude 維護,程式轉成手機的名詞對照表(glossary.py,§5.14)。
+# 程式代管的庫(朋友)才給:名詞校正表由攝入的 claude 維護,程式轉成會議助手的名詞對照表(glossary.py,§5.14)。
 # 使用者本人的公事庫照它自己 CLAUDE.md 的規則維護另一份,不給這段(提示一字不差)
-_GLOSSARY_RULE = ("7. **名詞校正表** `" + glossary.TABLE_FILE + "`(手機 App 產生會議草稿前,用它把語音辨識聽錯的人名、公司、產品、"
-                  "術語換成正確寫法):原件是逐字稿時,先讀這個檔(沒有就當成空的),頁面照它寫正確寫法。攝入時確定某個寫法是語音辨識"
+_GLOSSARY_RULE = ("7. **名詞校正表** `" + glossary.TABLE_FILE + "`(語音辨識常聽錯的人名、公司、產品、術語與正確寫法;手機、雲端排程、"
+                  "會議助手也用同一份):原件是逐字稿時,先讀這個檔(沒有就當成空的),頁面照它寫正確寫法。攝入時確定某個寫法是語音辨識"
                   "聽錯的(同音、近音),而且確定正確寫法,就在這個檔的表格加一列;沒有這個檔就建,第一行 `# 名詞校正`,接著表頭"
                   " `| 聽錯的寫法 | 正確寫法 | 分組 |` 與分隔列(表頭的字用回報的語言寫,欄位順序不變)。一個正確寫法一列,"
                   "聽錯的寫法有好幾種用「、」隔開;只在某個系列的會議會聽錯、換到別場會改壞的,分組填那個會議系列的名字"
-                  "(例如「業務週會」:手機對名稱含這幾個字的會議套用),每場都適用就空白——**兩個字的中文詞只有填了分組才會套用**。"
+                  "(例如「業務週會」:只用在名稱含這幾個字的會議),每場都適用就空白——**兩個字的中文詞只有填了分組,會議草稿才會自動換**。"
                   "沒把握的不要寫,不要刪既有的列。\n")
 # 回報與 commit message 用哪種語言(朋友選的介面語言)。給 claude 看的,不經 L;繁中不加任何字(提示跟原本一字不差)
 PROMPT_LANG = {
@@ -637,7 +638,7 @@ def push(cfg: Config, rc: RepoConfig, merged: list[str]) -> None:
             return
         err = (p.stderr or "").strip()
         state, why = gitsync.rebase_onto_remote(rc.repo_dir, rc.branch, _net_git(rc),
-                                                lambda: _finish_rebase_on_recent(rc, merged),
+                                                lambda: _finish_rebase_on_recent(cfg, rc, merged),
                                                 lambda tip: _gate(cfg, rc, tip))
         if state == gitsync.BLOCKED:
             # 遠端有不准進來的修改:rebase 會把它帶進工作目錄,同一輪下一筆攝入就讀到。commit 留在本機,
@@ -684,7 +685,7 @@ def recover_rebase(cfg: Config, rc: RepoConfig, merged: list[str] | None = None)
         log.info(L("%s:有人正在 rebase,這輪不攝入、不推送"), repo.name)
         return True
     orig = gitsync.orig_head(repo)
-    if orig and orig == _verified(cfg).get(rc.key) and _finish_rebase_on_recent(rc, merged):
+    if orig and orig == _verified(cfg).get(rc.key) and _finish_rebase_on_recent(cfg, rc, merged):
         gitsync.clear_mark(repo)
         mark_verified(cfg, rc)
         log.info(L("%s:上一輪停在 rebase 中途,已照最近異動合併做完"), repo.name)
@@ -868,21 +869,54 @@ MERGERS = {RECENT_INDEX: merge_recent, APPEND_ONLY: merge_appended, receipts.FIL
 PAGES = MANAGED_ROOT   # 內容頁:Wiki_Pages/ 底下的 .md(index.md 走 merge_recent)
 
 
+def merge_table(base: str, upstream: str, mine: str) -> str | None:
+    """朋友的名詞校正表(glossary.TABLE_FILE)三方合併:手機 App、雲端排程、這台電腦都會加列(使用者 2026-12-30)。
+    base 空的 = 兩邊各自新建。合完逐條核對:兩邊加的都在、任一邊刪的不在、沒有多出來的,而且同一個聽錯的寫法
+    沒有變成兩種正確寫法;對不上、或兩邊改到同一列 → None,改由 glossary.settle 照內容合、選了什麼寫進信裡。"""
+    base, upstream, mine = ("".join(_lines(t)) for t in (base, upstream, mine))
+    text = _merge_rest(base, upstream, mine) if base else glossary.join_new_tables(upstream, mine)
+    if text is None:
+        return None
+    b, u, m, got = (glossary.table_fixes(t) for t in (base, upstream, mine, text))
+    if got != (u & m) | (u - b) | (m - b):
+        return None
+    clash = _two_answers(got) - _two_answers(u) - _two_answers(m)
+    return None if clash else text
+
+
+def _two_answers(fixes: set[glossary.Fix]) -> set[tuple[str, str]]:
+    """同一個分組裡,同一個聽錯的寫法有兩種以上正確寫法的。"""
+    seen = Counter((wrong, group) for wrong, group, _ in fixes)
+    return {k for k, n in seen.items() if n > 1}
+
+
 def _merger(f: str):
     if f in MERGERS:
         return MERGERS[f]
+    if f == glossary.TABLE_FILE:
+        return merge_table      # 不放進 MERGERS:合過要跟內容頁一樣列進摘要(可能收了一邊的改寫)
     if f.startswith(PAGES) and f.endswith(".md"):
         return lambda base, upstream, mine: _merge_rest(base, upstream, mine, whole=True)
     return None
 
 
-def _finish_rebase_on_recent(rc: RepoConfig, merged: list[str] | None = None) -> bool:
+def _finish_rebase_on_recent(cfg: Config, rc: RepoConfig, merged: list[str] | None = None) -> bool:
+    """見 _resolve_conflicts。沒做成(之後會中止 rebase)就把這次記下的「選了哪邊」拿掉:選的沒有生效。"""
+    chosen: list[str] = []
+    done = _resolve_conflicts(cfg, rc, merged, chosen)
+    if not done:
+        glossary.drop_choices(cfg, chosen)
+    return done
+
+
+def _resolve_conflicts(cfg: Config, rc: RepoConfig, merged: list[str] | None, chosen: list[str]) -> bool:
     """rebase 停在衝突上:衝突的檔全都合得起來(MERGERS)就自己解掉、繼續 rebase。
 
     兩邊各自推新頁時,index.md 的最近異動一定撞在同一處(每次都是頂端加一筆、尾巴擠一筆)。2026-10-19 實例:
     Windows 改講義與 Mac 攝入履歷同一分鐘推,履歷那筆卡在本機三個小時等人解。
     音譯對照 asr-name-corrections.md 每場會議在檔尾加一行,兩邊同時攝入一定撞在檔尾。2026-10-28 12:55 實例:
     Windows 攝入 PQC 研討會、Mac 攝入集團AI 進度報告同一分鐘推,寄了「待人處理」,人解的結果就是兩行都留。
+    朋友的名詞校正表 name-corrections.md 走 merge_table,接不住的 glossary.settle 選邊、不等人(2026-12-30)。
     內容頁(Wiki_Pages/ 底下的 .md)撞在同一處:一邊只加行、或只有一邊改,兩邊都留(_merge_rest;使用者 2026-12-24
     「以後應該也要照做,不要我介入」)。合過的內容頁記進 merged,摘要列出來讓人事後看。
     兩邊改到同一行、圖檔與其他檔的衝突照舊等人。
@@ -905,8 +939,14 @@ def _finish_rebase_on_recent(rc: RepoConfig, merged: list[str] | None = None) ->
             # 讀位元組、自己解碼:交給 subprocess 的話,Windows 是在它的讀取執行緒裡解碼,失敗不會丟出來,
             # 只拿到 None、後面 TypeError(2026-12-25 Windows 實測)
             blobs = [subprocess.run(["git", "show", f":{n}:{f}"], cwd=repo, capture_output=True) for n in (1, 2, 3)]
-            if f == receipts.FILE and blobs[0].returncode != 0:
+            if f in (receipts.FILE, glossary.TABLE_FILE) and blobs[0].returncode != 0:
                 blobs[0] = subprocess.CompletedProcess([], 0, b"", b"")   # 兩邊各自新建這個檔:沒有共同的舊版
+            said: list[str] = []
+            if f == glossary.TABLE_FILE and blobs[2].returncode != 0:
+                blobs[2] = blobs[1]        # 這台把整張表刪了、雲端改過:留雲端的(反過來的在進門檢查就擋下了)
+                said.append(L("這台把整張表刪掉、雲端改過:留雲端的"))
+            if f == glossary.TABLE_FILE and any(len(b.stdout) > glossary.MAX_BYTES for b in blobs):
+                return False       # 遠端給的,大得不像校正表:不合併、等人
             if any(b.returncode != 0 for b in blobs):
                 return False
             try:
@@ -915,16 +955,20 @@ def _finish_rebase_on_recent(rc: RepoConfig, merged: list[str] | None = None) ->
                 return False       # 不是 UTF-8 的頁(手動放的 Big5):照舊等人,不可讓整輪(與之後每一輪)當掉
             # rebase 時 :2: 是遠端(加上已經重放好的),:3: 是正在重放的這一筆
             text = _merger(f)(base, upstream, mine)
+            if text is None and f == glossary.TABLE_FILE and (settled := glossary.settle(base, upstream, mine)):
+                text = settled[0]
+                said += settled[1]
             if text is None:
                 return False
+            chosen += glossary.note_choices(cfg, repo.name, said)      # 動檔案之前先落地
             (repo / f).write_text(text, encoding="utf-8", newline="\n")   # Windows 預設寫 CRLF
             if g("add", "--", f).returncode != 0:
                 return False
-        pages += [f"{repo.name} `{f}`" for f in conflicted if f not in MERGERS and f"{repo.name} `{f}`" not in pages]
+        pages += [f"{repo.name} `{f}`" for f in conflicted if f not in MERGERS]
         if g("rebase", "--continue").returncode == 0:
             log.info(L("%s:rebase 只撞在可以自動合併的地方(%s),已自動合併"), repo.name, "、".join(conflicted))
             if merged is not None:
-                merged += [p for p in pages if p not in merged]
+                merged += [p for p in dict.fromkeys(pages) if p not in merged]
             return True
     return False
 
@@ -1157,7 +1201,7 @@ def ingest(cfg: Config) -> IngestReport:
         log.warning(L("清轉寫快取失敗:%s"), e)
     new = [m for m in report.alerts if _alert(cfg, m)]
     # 只有規則異動也寄一封:要在下一筆攝入撞上新規則之前就讓人知道(使用者 2026-12-06)
-    if report.outcomes or new or report.merged or rulewatch.pending(cfg):
+    if report.outcomes or new or report.merged or rulewatch.pending(cfg) or glossary.choices_due(cfg):
         try:
             # 摘要只列 24 小時內第一次出現的警示(推送一直失敗這類,不必每分鐘報一次)
             post_summary(cfg, IngestReport(report.outcomes, new, merged=report.merged))
@@ -2002,7 +2046,7 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
                 # commit 已在本機:這筆算完成(重跑會重複攝入),下一輪開頭補推
                 report.alerts.append(str(e))
                 notes.append(L("尚未推上 GitHub:{e}", e=e))
-            notes += [L("推送前跟遠端自動合併:{page}(兩邊的內容都留,看一下就好)", page=m) for m in pages]
+            notes += [L("推送前跟遠端自動合併:{page}", page=m) for m in pages]
     notes += _page_check_notes(target, before[target.key])
 
     conv = side.get("轉寫", {})
@@ -2548,7 +2592,7 @@ def render_summary(cfg: Config, report: IngestReport, when: datetime) -> str:
         lines += [f"- {a}" for a in report.alerts if not any(o.error and o.error in a for o in failed)]
         lines.append("")
     if report.merged:
-        lines.append(L("### 推送前跟遠端自動合併(兩邊的內容都留,看一下就好)"))
+        lines.append(L("### 推送前跟遠端自動合併(看一下就好)"))
         lines += [f"- {m}" for m in report.merged]
         lines.append("")
     done = [o for o in report.outcomes if o.status == "done"]
@@ -2597,7 +2641,8 @@ def _mail_summary(cfg: Config, report: IngestReport, when: datetime, body: str) 
 
     st = [o.status for o in report.outcomes]
     counts = {L("攝入"): st.count("done"), L("捨棄候選"): st.count("discarded"), L("失敗"): st.count("failed")}
-    parts = [f"{k} {v}" for k, v in counts.items() if v] or [L("警示") if report.alerts else L("知識庫規則異動")]
+    parts = [f"{k} {v}" for k, v in counts.items() if v] or [L("警示") if report.alerts else
+             L("自動合併") if report.merged or glossary.choices(cfg) else L("知識庫規則異動")]
     subject = L("wiki-feeder 攝入摘要 {time}:{parts}", time=f"{when:%m/%d %H:%M}", parts=L("、").join(parts))
     if report.alerts:
         # 卡住(停止重試、STOP、doc2md 跑不起來、收件匣讀不到)要人處理:主旨一眼看得出來。
@@ -2631,6 +2676,10 @@ def post_summary(cfg: Config, report: IngestReport, when: datetime | None = None
     groups = glossary.new_groups(cfg)
     if groups:
         body += "\n\n" + "\n".join(glossary.summary_lines(cfg, groups))
+    choices = glossary.choices(cfg)
+    if choices:
+        body += "\n\n" + "\n".join([L("### 名詞校正表:兩邊同時改,程式選了一邊(不對就再改一次那一列)"),
+                                  *(f"- {x}" for x in choices)])
     rules = rulewatch.pending(cfg)
     if rules:
         body += "\n\n" + "\n".join(rulewatch.summary_lines(cfg, rules))
@@ -2645,6 +2694,8 @@ def post_summary(cfg: Config, report: IngestReport, when: datetime | None = None
         glossary.mark_notified(cfg, groups)
     if rules and sent is not False:
         rulewatch.mark_notified(cfg)
+    if choices:
+        glossary.choices_failed(cfg) if sent is False else glossary.drop_choices(cfg, choices)
     if sent is False:
         # 信沒寄到:警示撤銷「已報」,下一輪再報。本機留底不算報過——沒有人會去看;不撤的話
         # 24 小時內都不會再報,使用者完全不知道(2026-10-05 審查)。沒設定寄信(None)不撤:

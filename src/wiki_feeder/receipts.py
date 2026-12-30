@@ -121,6 +121,9 @@ def _said(reported: list) -> list[str]:
     return out
 
 
+LINK_MAX = 2000
+
+
 def _only_links(rc: RepoConfig, before: str, page: str) -> bool:
     """這一頁這次加的、刪的每一行都只是相關連結。"""
     from .ingest import NET_TIMEOUT, IngestError
@@ -131,7 +134,9 @@ def _only_links(rc: RepoConfig, before: str, page: str) -> bool:
     if r.returncode != 0:
         raise IngestError(L("git {args}({repo})失敗:{err}", args="diff", repo=rc.repo_dir.name, err=r.stderr.strip()))
     body = r.stdout.partition("\n@@")[2].split("\n")[1:]
-    return all(_LINK_LINE.fullmatch(x[1:]) or _LINK_TRIM.fullmatch(x[1:]) for x in body if x[:1] in ("+", "-"))
+    # 很長的一行一定是內容;不先擋,特製的一行會讓正則跑幾十秒(2026-12-30 資安審查)
+    return all(len(x) <= LINK_MAX and (_LINK_LINE.fullmatch(x[1:]) or _LINK_TRIM.fullmatch(x[1:]))
+               for x in body if x[:1] in ("+", "-"))
 
 
 def changed_pages(rc: RepoConfig, before: str, reported: list) -> list[str]:
@@ -139,7 +144,7 @@ def changed_pages(rc: RepoConfig, before: str, reported: list) -> list[str]:
     一頁都對不上(沒交回報、路徑寫錯)就用 commit 改到的全部內容頁。
 
     加進最多行的排第一:手機照這個順序列,主要的那頁要在最上面;一樣多的照路徑順序。
-    其他頁只補了相關連結的不列(都是使用者 2026-12-29)。"""
+    只補了相關連結的頁也列、放最後(使用者 2026-12-30,推翻 12-29 的「不列」:手機把主要那頁以外的收成一列了)。"""
     from .ingest import git
     stat_out = git(rc.repo_dir, "diff", "-z", "--no-renames", "--numstat", "--diff-filter=d", before, "HEAD")
     rows = [x.split("\t", 2) for x in stat_out.split("\0") if x.count("\t") >= 2]      # 加的行數、刪的行數、路徑
@@ -147,8 +152,9 @@ def changed_pages(rc: RepoConfig, before: str, reported: list) -> list[str]:
     changed = [r for r in rows if is_page(_nfc(r[2]))]
     said = _said(reported)
     pages = [r for r in changed if _nfc(r[2]) in said] or changed
-    # 第一頁一定留;二進位的看不出改了什麼,也留
-    return [_nfc(p) for i, (added, _, p) in enumerate(pages) if i == 0 or added == "-" or not _only_links(rc, before, p)]
+    # 二進位的看不出改了什麼,當成改了內容
+    pages.sort(key=lambda r: r[0] != "-" and _only_links(rc, before, r[2]))
+    return [_nfc(r[2]) for r in pages]
 
 
 def wanted(cfg: Config, rc: RepoConfig) -> bool:

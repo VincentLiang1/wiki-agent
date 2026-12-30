@@ -189,6 +189,21 @@ def test_git_section_heading_in_any_language_counts_as_present(tmp_path, monkeyp
     assert ws.GIT_HEADING not in (wiki / "CLAUDE.md").read_text(encoding="utf-8")
 
 
+def test_rules_that_only_mention_the_mark_are_still_asked_about(tmp_path, monkeypatch):
+    """App 代建的庫,CLAUDE.md 內文提到「`<!-- wiki-agent:git` 那段」(沒有版本):不算已經有那一節。
+    2026-12-30 用 App 三語的真範本實跑:當成已經有、一次都沒問,後面換新版時卻自己補上。"""
+    monkeypatch.setattr(ws, "say", lambda *a: None)
+    rules = "# 規則\n\n- 這份規則裡有 `<!-- wiki-agent:git` 那段時,git 由 Wiki Agent 代管\n"
+    for answer, sections in ((False, 0), (True, 1)):
+        (tmp_path / "CLAUDE.md").write_text(rules, encoding="utf-8")
+        asked: list[str] = []
+        monkeypatch.setattr(ws, "yes", lambda q, *a, ans=answer, log=asked: (log.append(q), ans)[1])
+        ws.finish_wiki(tmp_path, "_Pending")
+        ws.refresh_git_section(tmp_path, "_Pending")
+        text = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+        assert len(asked) == 1 and text.startswith(rules) and text.count(ws.GIT_END) == sections
+
+
 def test_glossary_section_is_appended_once_in_the_install_language(tmp_path):
     """名詞校正表那一節(spec §5.14):朋友開 Claude 桌面版說「這場會議的某某寫錯了」時讀的是 CLAUDE.md,
     沒有這一節就只改頁面、不記進表。補一次就好,換了語言重跑安裝也不再補;照安裝時的語言寫。"""
@@ -207,6 +222,14 @@ def test_glossary_section_is_appended_once_in_the_install_language(tmp_path):
     assert ws.add_glossary_section(en)
     text = (en / "CLAUDE.md").read_text(encoding="utf-8")
     assert i18n.L(glossary.RULE_HEADING) in text and glossary.RULE_HEADING not in text
+
+
+def test_section_with_the_heading_used_before_december_30_still_counts():
+    """標題 2026-12-30 改過:已經裝好的朋友重跑安裝,不可因此多補一節。"""
+    from wiki_feeder import glossary
+    for old in ("## 名詞校正表(手機的會議草稿用)", "## 名词校正表(手机的会议草稿用)",
+                "## Name-correction table (for the phone's meeting drafts)"):
+        assert glossary.has_rule(f"# Rules\n\n{old}\n\n…\n"), old
 
 
 def test_glossary_section_is_offered_even_when_the_old_config_is_kept(tmp_path, monkeypatch):

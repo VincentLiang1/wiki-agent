@@ -575,6 +575,8 @@ GIT_HEADING = N_("## 版本紀錄(wiki-feeder 代管 git)")
 GIT_VERSION = 1
 GIT_MARK = "<!-- wiki-agent:git v{v} -->"
 GIT_END = "<!-- /wiki-agent:git -->"
+# 認記號一定要連版本:App 代建的庫,規則內文就提到「`<!-- wiki-agent:git` 那段」
+_GIT_MARK_RE = re.compile(r"<!-- wiki-agent:git v\d+ -->")
 GIT_SCOPE = N_("**這一節只適用裝了 Wiki Agent(wiki-feeder)的電腦**:它自動攝入時,以及使用者在這台電腦上直接叫你整理、查詢時。"
                "雲端排程(會議助手 App 收 `_inbox/` 的那一段)不適用這一節,照 App 那一段 commit 與推送。")
 # 還沒有 git 的庫:程式第一次攝入時 git init、遠端是執行狀態目錄裡的本機備份
@@ -629,7 +631,7 @@ def git_section(pending: str = PENDING, branch: str | None = None, lang: str | N
 
 def has_git_section(text: str) -> bool:
     """三種語言的標題都算(換了語言重跑安裝,不再補一次);有記號也算。"""
-    return "<!-- wiki-agent:git" in text or any(h in text for h in i18n.variants(GIT_HEADING))
+    return bool(_GIT_MARK_RE.search(text)) or any(h in text for h in i18n.variants(GIT_HEADING))
 
 
 def _git_block(text: str, pending: str) -> tuple[int, int] | None:
@@ -640,7 +642,7 @@ def _git_block(text: str, pending: str) -> tuple[int, int] | None:
         nxt = re.search(r"\n(?=## |<!-- )", text[start:])
         return start + nxt.start() + 1 if nxt else len(text)
 
-    m = re.search(r"<!-- wiki-agent:git v\d+ -->", text)
+    m = _GIT_MARK_RE.search(text)
     if m:
         end = text.find(GIT_END, m.end())
         if end < 0:
@@ -754,7 +756,7 @@ def offer_glossary_section(wiki: Path) -> None:
     p = wiki / "CLAUDE.md"
     if p.is_file() and not glossary.has_rule(p.read_text(encoding="utf-8-sig", errors="replace")) and yes(
             L("  要在 CLAUDE.md 最後補上「名詞校正表」這一節嗎?(你跟 Claude 說會議頁哪裡寫錯時,它會順手記下來,"
-              "手機的會議草稿就跟著改;建議要)")):
+              "之後整理會議就照正確寫法;建議要)")):
         add_glossary_section(wiki)
         say(L("  ✓ 已補上"))
 

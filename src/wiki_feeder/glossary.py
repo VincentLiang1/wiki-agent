@@ -1,14 +1,15 @@
-"""名詞對照表:知識庫裡的名詞校正 → 手機 App 用的 `name-corrections.json`,放進 scribe2md 同步資料夾(spec §5.14;
+"""名詞對照表:知識庫裡的名詞校正 → 會議助手用的 `name-corrections.json`,放進 scribe2md 同步資料夾(spec §5.14;
 裡面是手機 App 與電腦版共用的聲紋與這份對照表,使用者本人的叫 _聲紋同步)。
 
-手機(scribe2md 的「送進知識庫」模式)產生會議草稿前,用它把語音辨識聽錯的人名、公司、術語換成正確寫法;
+會議助手產生會議草稿前(電腦版;手機版 2026-12-30 起不用了,使用者拿掉),用它把語音辨識聽錯的人名、公司、術語換成正確寫法;
 逐字稿 md 本身不動。對照表含真名:**只寫到同步資料夾**,絕不寫進收件匣、原件樹或知識庫(`unsafe_out`)。
 
 兩種來源:
 - 使用者本人的公事庫(`cfg.glossary_fwiki`):照那個庫自己的規則寫的 `memory/asr-name-corrections.md`
   (「誤譯／誤譯」＝**正確**,`- <會議系列> MMDD …` 開頭的是那個系列的分組)與各場整理頁的「## 名詞與人名校正」一節。
   2026-10-24 從 scribe2md-ios 的 `scripts/name_corrections.py` 移過來(使用者:「這樣才不會忘記改」),結果與它逐條相同
-- 朋友的庫:攝入的 claude 照提示維護的 `memory/name-corrections.md`,一張表 `| 聽錯的寫法 | 正確寫法 | 分組 |`
+- 朋友的庫:`memory/name-corrections.md`(攝入的 claude、使用者開的 Claude、雲端排程、手機 App 都會寫;兩邊同時改的
+  由 ingest.merge_table 合併),一張表 `| 聽錯的寫法 | 正確寫法 | 分組 |`
   (使用者 2026-10-24 選:英文、簡中的朋友也能用);只看欄位位置,不看表頭的字
 
 **通用裡兩個字的中文誤譯一律不收**(2026-10-19 實測:「基金」「政策」這類在別場是正常用語,每場都換會改壞),
@@ -25,6 +26,7 @@ import logging
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +40,7 @@ TABLE_FILE = "memory/name-corrections.md"   # 朋友的庫;ingest._managed_commi
 OUT_NAME = "name-corrections.json"          # 手機 App 的 NameCorrections.fileName
 MAX_BYTES = 2_000_000                        # 校正檔是攝入的 claude 寫的(不可信):太大就不解析,留著舊的對照表
 MAX_WRONGS = 20_000
-STAMP_VERSION = 1                            # 解析規則改了就加一:換版後重產一次
+STAMP_VERSION = 2                            # 解析規則改了就加一:換版後重產一次
 
 UNSURE = re.compile(r"疑|判讀|待確認|（音|\(音|全名")
 SEP = re.compile(r"[／/、]")
@@ -51,6 +53,8 @@ INLINE = re.compile(r"(?:^|[；;。：:\n])\s*([^；;。：:\n＝*]{1,60})＝\*\
 MEETING_LINE = re.compile(r"^- (?:\*\*)?([^「：:（(*\d]{2,24}?)\s?\d{4}")
 CJK2 = re.compile(r"^[㐀-鿿]{2}$")
 SEPARATOR_CELL = re.compile(r"^:?-+:?$")
+_PIPE = re.compile(r"(?<!\\)\|")
+_END_PIPE = re.compile(r"(?<!\\)\|\s*$")
 
 Table = dict[str, set[str]]
 
@@ -63,16 +67,18 @@ class GlossaryError(Exception):
 # 逐步累積下來的」,不是另外維護一個檔)。朋友自己開 Claude 桌面版說「這裡寫錯了」時讀的是 CLAUDE.md、不是攝入提示,
 # 沒有這一節就只改頁面、不記進表,下一場照樣錯。固定文字、不交給 claude 寫;安裝時補(scripts/winsetup.py 的
 # add_glossary_section,比照「版本紀錄」那一節)
-RULE_HEADING = N_("## 名詞校正表(手機的會議草稿用)")
-RULE_BODY = N_("""語音辨識常把人名、公司、產品、術語聽成同音字。這個庫把確定的更正記在 `{file}`,wiki-feeder 每一輪攝入後
-把它轉給手機 App,之後的會議草稿就照正確寫法。
+# 標題就是「已經有這一節」的依據:2026-12-30 前三語的標題後面多一段括號(手機的會議草稿用),新標題都是舊標題的開頭、
+# 認得出來;再改標題時要保持這樣,不然朋友重跑安裝會多補一節
+RULE_HEADING = N_("## 名詞校正表")
+RULE_BODY = N_("""語音辨識常把人名、公司、產品、術語聽成同音字。這個庫把確定的更正記在 `{file}`,
+整理會議時照它寫正確寫法;會議助手有設同步資料夾的,wiki-feeder 也會轉一份給它產生會議草稿時用。
 
 - **使用者指出哪場會議哪裡寫錯時**(例如「10/21 業務週會那頁的『王小明』應該是『王筱明』」):改正頁面,**同時把這條記進這個表**
   (新增一列,或補進既有那一列)。是語音辨識聽錯的才記;單純筆誤、內容本身的更正不記
 - 攝入逐字稿前先讀這個表,頁面照它寫正確寫法;攝入時自己確定是聽錯的,也記進來
 - 格式:第一行 `# 名詞校正`,接著一張表 `| 聽錯的寫法 | 正確寫法 | 分組 |`;一個正確寫法一列,聽錯的寫法有好幾種用「、」隔開
-- 分組:只在某個會議系列會聽錯、換到別場會改壞的,填那個系列的名字(手機對名稱含這幾個字的會議套用);每場都適用就空白。
-  **兩個字的中文詞只有填了分組才會套用**
+- 分組:只在某個會議系列會聽錯、換到別場會改壞的,填那個系列的名字(只用在名稱含這幾個字的會議);每場都適用就空白。
+  **兩個字的中文詞只有填了分組,會議草稿才會自動換**
 - 沒把握的不要記;正確寫法還不確定就在後面加 `?`(不會被套用)。使用者說換錯了才刪那一列
 """)
 
@@ -208,7 +214,8 @@ def parse_fwiki(repo: Path, skipped: list[str], before: str | None = None) -> tu
 # -- 朋友的表格 ------------------------------------------------------------------------
 
 def _cells(line: str) -> list[str]:
-    return [c.strip() for c in line.strip().strip("|").split("|")]
+    r"""一列的各欄。`\|` 是內容裡的直線、不是分隔:合併會把這一列寫回去,切錯就改壞了。"""
+    return [c.strip() for c in _PIPE.split(line.strip().removeprefix("|"))][:None if not _END_PIPE.search(line) else -1]
 
 
 def _is_separator(line: str) -> bool:
@@ -216,20 +223,166 @@ def _is_separator(line: str) -> bool:
     return s.startswith("|") and all(SEPARATOR_CELL.match(c) for c in _cells(s))
 
 
-def parse_table(text: str, skipped: list[str]) -> tuple[Table, dict[str, Table]]:
-    """`| 聽錯的寫法 | 正確寫法 | 分組 |`:表頭(下一行是分隔列的那一行)與分隔列跳過,表頭寫什麼語言都可以。
-    聽錯的寫法可以有好幾個(、／,; 隔開);分組空白 = 通用;正確寫法帶問號的不收(還沒確定)。"""
-    common: Table = {}
-    groups: dict[str, Table] = {}
+def _table_rows(text: str) -> list[tuple[int, list[str]]]:
+    """表格的資料列 [(第幾行, 各欄)]:表頭(下一行是分隔列的那一行)與分隔列不算。"""
     lines = text.splitlines()
+    out = []
     for i, line in enumerate(lines):
         if not line.strip().startswith("|") or _is_separator(line):
             continue
         if i + 1 < len(lines) and _is_separator(lines[i + 1]):
             continue
         cells = _cells(line)
-        if len(cells) < 2:
+        if len(cells) >= 2:
+            out.append((i, cells))
+    return out
+
+
+Fix = tuple[str, str, str]     # (聽錯的一種寫法, 分組, 正確寫法)
+
+
+def table_fixes(text: str) -> set[Fix]:
+    """表裡的每一條更正,什麼都不濾(還沒確定的、兩個字的也算):合併之後拿來核對有沒有多、有沒有少。"""
+    return {(w.strip(), series(c[2]) if len(c) >= 3 else "", c[1])
+            for _, c in _table_rows(text) for w in TABLE_SEP.split(c[0]) if w.strip()}
+
+
+def join_new_tables(upstream: str, mine: str) -> str | None:
+    """兩邊各自新建了校正表(沒有共同的舊版):留遠端那份,這邊的資料列接在它最後一列後面。逐行合併會出錯:分隔列的
+    寫法、表頭的語言不同時,接在後面的那一行會被當成表頭或一條更正。這邊有表格以外的文字、遠端沒有表格 → None。"""
+    ups, own = upstream.splitlines(), mine.splitlines()
+    rows = {i for i, _ in _table_rows(mine)}
+    extra = [x for i, x in enumerate(own) if x.strip() and not x.startswith("# ") and not x.strip().startswith("|")]
+    last = max((i for i, x in enumerate(ups) if x.strip().startswith("|")), default=-1)
+    if any(x not in ups for x in extra) or last < 0:
+        return None
+    add_rows = [own[i] for i in sorted(rows) if own[i] not in ups]
+    return "\n".join(ups[:last + 1] + add_rows + ups[last + 1:]) + "\n"
+
+
+Key = tuple[str, str]           # (聽錯的一種寫法, 分組)
+
+
+def _rights(fixes: set[Fix]) -> dict[Key, set[str]]:
+    out: dict[Key, set[str]] = {}
+    for wrong, group, right in fixes:
+        out.setdefault((wrong, group), set()).add(right)
+    return out
+
+
+def _sure(right: str) -> bool:
+    return bool(right) and "?" not in right and "？" not in right
+
+
+def _shown(text: str) -> str:
+    """表裡的字會印進信裡,而遠端的表不可信:拿掉控制字元、反引號與網址的樣子並截短。"""
+    return "".join(c if c.isprintable() and c != "`" else "?" for c in text.replace("://", "?"))[:40]
+
+
+def _added(base: set[Fix], side: str, other: dict[Key, set[str]]) -> set[Fix]:
+    """這一邊(side:整張表)比舊版多的更正。補在既有那一列裡的字,另一邊把同一列原有的字都改成同一個新的正確寫法時,
+    跟著用新的;要看是不是同一列:只比正確寫法的話,別列剛好寫一樣的也會被改掉(2026-12-30 審查)。"""
+    out: set[Fix] = set()
+    for _, cells in _table_rows(side):
+        words, group, right = _words(cells), _group(cells), cells[1]
+        moved = {frozenset(other.get((w, group), {right})) for w in words if (w, group, right) in base}
+        new = next(iter(moved)) if len(moved) == 1 else frozenset({right})
+        for w in words:
+            if (w, group, right) not in base:
+                out.add((w, group, next(iter(new)) if len(new) == 1 and (w, group) not in other else right))
+    return out
+
+
+def _wanted(base: str, upstream: str, mine: str) -> tuple[set[Fix], list[str]]:
+    """三份的表 → (合完該有的更正, 替使用者選了什麼)。各加各的都留、任一邊刪的不留。同一個聽錯的寫法兩邊答案不同
+    → 留這台電腦的(GitHub 上那個寫法還在歷史裡、找得回來;這邊的 commit 重放之後就沒有了),
+    只有這台的還沒確定(空白、帶問號)才留另一邊。"""
+    b, u, m = (table_fixes(t) for t in (base, upstream, mine))
+    up, my, old = _rights(u), _rights(m), _rights(b)
+    my_new = _added(b, mine, up)
+    want = (b & u & m) | _added(b, upstream, my) | my_new
+    said: list[str] = []
+    for (wrong, group), rights in sorted(_rights(want).items()):
+        key = (wrong, group)
+        name = f"{_shown(wrong)}({_shown(group)})" if group else _shown(wrong)
+        if len(rights) > 1 and len(up.get(key, ())) < 2 and len(my.get(key, ())) < 2:     # 一邊自己就有兩種的不管
+            keep = max(sorted(rights), key=lambda r: (_sure(r), (wrong, group, r) in my_new))
+            want -= {(wrong, group, r) for r in rights - {keep}}
+            said.append(L("「{wrong}」兩邊的正確寫法不同:留「{keep}」,沒用「{drop}」", wrong=name, keep=_shown(keep),
+                          drop=L("、").join(_shown(r) for r in sorted(rights - {keep}))))
+        elif key in old and rights != old[key] and (key not in up or key not in my):
+            said.append(L("「{wrong}」一邊刪掉、另一邊改成「{keep}」:留著改過的", wrong=name,
+                          keep=L("、").join(_shown(r) for r in sorted(rights))))
+    return want, said
+
+
+def settle(base: str, upstream: str, mine: str) -> tuple[str, list[str]] | None:
+    """逐行合併接不住時(兩邊改到同一列、答案不同、各自新建又寫了別的字)照更正的內容合,不停下來等人(使用者 2026-12-30
+    「不希望停下來,可以自動處理,結果email给我」)。以遠端那份為底,只動有差別的列,這邊表格外新寫的字接在最後。
+    回傳(合好的, 替使用者選了什麼);合出來的更正跟該有的對不上 → None。遠端的表可以很大,這裡不可有平方的成本。"""
+    base, upstream, mine = (t.removeprefix("\ufeff") for t in (base, upstream, mine))
+    want, said = _wanted(base, upstream, mine)
+    ups, own = upstream.splitlines(), mine.splitlines()
+    left, out = set(want), []           # out:一行一個 (各欄, 原文);不是資料列的各欄是空的
+    rows = dict(_table_rows(upstream))
+    for i, line in enumerate(ups):
+        cells = rows.get(i, [])
+        words = _words(cells)
+        keep = [w for w in words if (w, _group(cells), cells[1]) in want]
+        if words and not keep:
             continue
+        left -= {(w, _group(cells), cells[1]) for w in keep}
+        out.append((cells, line) if keep == words else _row(keep, cells))
+    mine_rows = _table_rows(mine)
+    order: dict[str, int] = {}
+    for _, c in [*mine_rows, *rows.items()]:
+        for w in _words(c):
+            order.setdefault(w, len(order))
+    more: dict[Key, list[str]] = {}                       # 要補的,照(分組, 正確寫法)一次補完
+    for wrong, group, right in sorted(left, key=lambda f: (order[f[0]], f)):
+        more.setdefault((group, right), []).append(wrong)
+    for n, (cells, _) in enumerate(out):
+        if _words(cells) and (add_words := more.pop((_group(cells), cells[1]), None)):
+            out[n] = _row([*_words(cells), *add_words], cells)
+    full = {(_group(c), c[1]): c for _, c in reversed(mine_rows)}
+    new = [_row(ws, full.get((group, right)) or ["", right, group]) for (group, right), ws in more.items()]
+    seen = {*base.splitlines(), *ups}
+    new += [(c, own[i]) for i, c in mine_rows if not _words(c) and any(c) and own[i] not in seen]   # 只填了一半的列也不丟
+    seps = [i for i, x in enumerate(own) if _is_separator(x)]
+    if new:
+        last = max((i for i, (_, x) in enumerate(out) if x.strip().startswith("|")), default=-1)
+        if last < 0:                                      # 遠端那份沒有表格:先放表頭(照這邊的)
+            head = own[seps[0] - 1:seps[0] + 1] if seps and seps[0] else ["| 聽錯的寫法 | 正確寫法 | 分組 |", "| --- | --- | --- |"]
+            out += [([], x) for x in ("", *head)]
+            last = len(out) - 1
+        out[last + 1:last + 1] = new
+    known = {i for i, _ in mine_rows} | {i for s in seps for i in (s - 1, s)}
+    extra = [x for i, x in enumerate(own) if x.strip() and x not in seen and i not in known and not (i == 0 and x.startswith("# "))]
+    lines = [line for _, line in out] + (["", *extra] if extra else [])
+    text = "\n".join(lines) + "\n"
+    return (text, said) if table_fixes(text) == want else None
+
+
+def _words(cells: list[str]) -> list[str]:
+    return [w.strip() for w in TABLE_SEP.split(cells[0]) if w.strip()] if cells else []
+
+
+def _group(cells: list[str]) -> str:
+    return series(cells[2]) if len(cells) >= 3 else ""
+
+
+def _row(words: list[str], cells: list[str]) -> tuple[list[str], str]:
+    new = ["、".join(words), *cells[1:]]
+    return new, "| " + " | ".join(new) + " |"
+
+
+def parse_table(text: str, skipped: list[str]) -> tuple[Table, dict[str, Table]]:
+    """`| 聽錯的寫法 | 正確寫法 | 分組 |`:表頭(下一行是分隔列的那一行)與分隔列跳過,表頭寫什麼語言都可以。
+    聽錯的寫法可以有好幾個(、／,; 隔開);分組空白 = 通用;正確寫法帶問號的不收(還沒確定)。"""
+    common: Table = {}
+    groups: dict[str, Table] = {}
+    for _, cells in _table_rows(text):
+        cells = [c.replace("\\|", "|") for c in cells]
         right = cells[1].strip("*` ").strip()
         group = series(cells[2].strip("*` ")) if len(cells) >= 3 else ""
         wrongs = split_wrong(cells[0], TABLE_SEP)
@@ -357,7 +510,51 @@ def _state(cfg: Config) -> dict:
 
 
 def _save(cfg: Config, state: dict) -> None:
-    cfg.glossary_state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    cfg.glossary_state_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cfg.glossary_state_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, cfg.glossary_state_path)
+
+
+# -- 合併校正表時替使用者選了什麼(settle):先落地,信寄到了才清 --------------------------------
+# 只放記憶體的話,rebase 做到一半被砍、或那封信寄失敗,就沒有人知道選了哪個(2026-12-30 審查)
+
+MAX_CHOICES = 10                # 一次最多列幾項(遠端塞一萬列進來,信不可被淹沒)
+CHOICE_RETRY = 3600             # 信寄不出去時隔多久再試(秒);有別的信要寄就跟著附
+
+
+def choices(cfg: Config) -> list[str]:
+    return list(_state(cfg).get("choices", []))
+
+
+def note_choices(cfg: Config, where: str, said: list[str]) -> list[str]:
+    """記下來;回傳這次新記的幾條(合併最後沒做成時拿來 drop_choices)。"""
+    state = _state(cfg)
+    had = state.get("choices", [])
+    lines = [f"{where}:{x}" for x in said[:MAX_CHOICES]]
+    if len(said) > MAX_CHOICES:
+        lines.append(L("{where}:⋯(共 {n} 項)", where=where, n=len(said)))
+    new = [x for x in dict.fromkeys(lines) if x not in had]
+    if new:
+        state.update(choices=had + new, choices_tried=0)
+        _save(cfg, state)
+    return new
+
+
+def drop_choices(cfg: Config, gone: list[str]) -> None:
+    if gone:
+        state = _state(cfg)
+        state["choices"] = [x for x in state.get("choices", []) if x not in gone]
+        _save(cfg, state)
+
+
+def choices_due(cfg: Config) -> bool:
+    state = _state(cfg)
+    return bool(state.get("choices")) and not 0 <= time.time() - state.get("choices_tried", 0) < CHOICE_RETRY
+
+
+def choices_failed(cfg: Config) -> None:
+    _save(cfg, _state(cfg) | {"choices_tried": time.time()})
 
 
 def _all_dirs(cfg: Config) -> list[Path]:
