@@ -1,5 +1,13 @@
 [
  {
+  "source": "069fee8",
+  "date": "2026-12-31",
+  "needs_human": false,
+  "zh-Hant": "- 會議助手 App 的「電腦知識庫」模式之後可以替會議加附件(簡報、報價單、照片)。這一版的 Wiki Agent 認得這些附件,會把重點寫進那場會議的筆記頁;附件比會議先到的,先自己一頁,會議到了再補進重點、兩頁互相連結。要等 App 也更新到有這個功能的版本才用得到\n- 不必做任何事;有開自動更新的會自己更新",
+  "zh-Hans": "- 会议助手 App 的“电脑知识库”模式之后可以给会议加附件(演示文稿、报价单、照片)。这一版的 Wiki Agent 认得这些附件,会把重点写进那场会议的笔记页;附件比会议先到的,先自己一页,会议到了再补进重点、两页互相链接。要等 App 也更新到有这个功能的版本才用得到\n- 不必做任何事;有开自动更新的会自己更新",
+  "en": "- In the Notetaker app, Desktop LLM Wiki mode will let you add attachments (slides, quotes, photos) to a meeting. This version of Wiki Agent recognizes them and writes their key points into that meeting's page. If an attachment arrives before its meeting, it gets its own page first; once the meeting arrives, the key points are added there and the two pages are linked. You need an app version that has this feature\n- Nothing for you to do; with automatic updates on, it updates itself"
+ },
+ {
   "source": "a26ba7e",
   "date": "2026-12-30",
   "needs_human": false,

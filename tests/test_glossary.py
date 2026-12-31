@@ -90,6 +90,45 @@ def test_fwiki_memory_pages_and_rules(tmp_path):
     assert any("陳茂" in s for s in skipped)   # 帶「疑」的不收
 
 
+def test_fwiki_table_replaces_the_old_file_but_keeps_pages_and_rules(tmp_path):
+    """公事庫換成表格以後(使用者 2026-12-30:「舊的以後就不要維護，改維護新的」):只讀新表,舊檔還在也不讀——
+    在新表刪掉的更正不可從舊檔跑回來;整理頁那一節與分組規則照舊。直接寫併好的組名不算沒列到的新分組。"""
+    repo = _fwiki(tmp_path)
+    (repo / glossary.TABLE_FILE).write_text(
+        "# 名詞校正\n\n| 聽錯的寫法 | 正確寫法 | 分組 |\n| --- | --- | --- |\n| 陳大名、陳大明 | 陳達明 | |\n"
+        "| 林大 | 林達 | 業務週會 |\n| 何大 | 何達 | 週會 |\n| 吳大 | 吳達 | 面談 |\n", encoding="utf-8")
+    rules = tmp_path / "rules.json"
+    rules.write_text(json.dumps({"merge": {"週會": ["業務週會"]}, "toCommon": ["面談"]}, ensure_ascii=False),
+                     encoding="utf-8")
+    doc, skipped, unruled = glossary.build(repo, True, rules)
+    assert _entries(doc) == {"陳達明": ["陳大名", "陳大明"], "周潔倫": ["周傑倫", "周杰倫"]}
+    assert _entries(doc, "週會") == {"林達": ["林大"], "何達": ["何大"]}
+    assert _entries(doc, "研發例會") == {"黃筱": ["黃小"]}
+    assert unruled == ["研發例會"]
+    assert any("吳大" in s for s in skipped)       # 併進通用:兩個字的不收
+
+
+def test_fwiki_switching_to_the_table_is_noticed_without_a_commit(tmp_path):
+    """新表一出現、之後每次改(還沒 commit 也算)下一輪就重產;舊檔再改不必理會。"""
+    out = tmp_path / SYNC_DIR
+    out.mkdir()
+    c = replace(_cfg(tmp_path, out), glossary_fwiki=True)
+    memory = c.repos[0].repo_dir / "memory"
+    (memory / "name-corrections.md").unlink()
+    (memory / "asr-name-corrections.md").write_text("- 人名:「王小明」＝**王筱明**\n", encoding="utf-8")
+
+    def rights() -> list[str]:
+        assert glossary.refresh(c) == []
+        return [e["right"] for e in json.loads(_out_file(out).read_text(encoding="utf-8"))["common"]]
+
+    assert rights() == ["王筱明"]
+    (memory / "name-corrections.md").write_text("| a | b | c |\n|---|---|---|\n| 陳大明 | 陳達明 | |\n", encoding="utf-8")
+    assert rights() == ["陳達明"]
+    (memory / "name-corrections.md").write_text("| a | b | c |\n|---|---|---|\n| 陳大明 | 陳達銘先生 | |\n",
+                                                encoding="utf-8")
+    assert rights() == ["陳達銘先生"]
+
+
 def test_fwiki_before_drops_later_pages(tmp_path):
     """評測用的 --before:那天以後的整理頁不算(會前不可能有的對照)。"""
     doc, _, _ = glossary.build(_fwiki(tmp_path), True, None, before="2026-10-01")

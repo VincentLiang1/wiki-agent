@@ -5,8 +5,9 @@
 逐字稿 md 本身不動。對照表含真名:**只寫到同步資料夾**,絕不寫進收件匣、原件樹或知識庫(`unsafe_out`)。
 
 兩種來源:
-- 使用者本人的公事庫(`cfg.glossary_fwiki`):照那個庫自己的規則寫的 `memory/asr-name-corrections.md`
-  (「誤譯／誤譯」＝**正確**,`- <會議系列> MMDD …` 開頭的是那個系列的分組)與各場整理頁的「## 名詞與人名校正」一節。
+- 使用者本人的公事庫(`cfg.glossary_fwiki`):校正檔加上各場整理頁的「## 名詞與人名校正」一節。校正檔有
+  `memory/name-corrections.md`(跟朋友版同一種表格)就只讀它;還沒有才讀舊的 `memory/asr-name-corrections.md`
+  (「誤譯／誤譯」＝**正確**,`- <會議系列> MMDD …` 開頭的是那個系列的分組)。使用者 2026-12-30:「轉成新的格式，舊的以後就不要維護」。
   2026-10-24 從 scribe2md-ios 的 `scripts/name_corrections.py` 移過來(使用者:「這樣才不會忘記改」),結果與它逐條相同
 - 朋友的庫:`memory/name-corrections.md`(攝入的 claude、使用者開的 Claude、雲端排程、手機 App 都會寫;兩邊同時改的
   由 ingest.merge_table 合併),一張表 `| 聽錯的寫法 | 正確寫法 | 分組 |`
@@ -35,8 +36,8 @@ from .i18n import N_, L, variants
 
 log = logging.getLogger(__name__)
 
-FWIKI_MEMORY = "memory/asr-name-corrections.md"
-TABLE_FILE = "memory/name-corrections.md"   # 朋友的庫;ingest._managed_commit 另外收這一個檔
+FWIKI_MEMORY = "memory/asr-name-corrections.md"      # 公事庫的舊寫法:有 TABLE_FILE 就不讀
+TABLE_FILE = "memory/name-corrections.md"   # 朋友的庫、公事庫的新寫法;ingest._managed_commit 另外收這一個檔
 OUT_NAME = "name-corrections.json"          # 手機 App 的 NameCorrections.fileName
 MAX_BYTES = 2_000_000                        # 校正檔是攝入的 claude 寫的(不可信):太大就不解析,留著舊的對照表
 MAX_WRONGS = 20_000
@@ -176,7 +177,8 @@ def apply_rules(rules: dict, common: Table, groups: dict[str, Table], skipped: l
     回傳(整理後的分組, 規則沒提到的組名)"""
     merged_from = {g: k for k, gs in rules.get("merge", {}).items() for g in gs}
     to_common = set(rules.get("toCommon", []))
-    known = set(merged_from) | to_common | set(rules.get("keep", []))
+    # 併成的組名也算提到過:表格的分組可以直接寫它
+    known = set(merged_from) | set(merged_from.values()) | to_common | set(rules.get("keep", []))
     out: dict[str, Table] = {}
     for name, table in groups.items():
         if name in to_common:
@@ -195,8 +197,15 @@ def _read(p: Path) -> str:
     return p.read_text(encoding="utf-8-sig")
 
 
+def fwiki_source(repo: Path) -> Path:
+    """公事庫的校正檔:有新的表格就只讀它。兩份都讀的話,在新表改掉、刪掉的更正會從停止維護的舊檔跑回來。"""
+    table = repo / TABLE_FILE
+    return table if table.is_file() else repo / FWIKI_MEMORY
+
+
 def parse_fwiki(repo: Path, skipped: list[str], before: str | None = None) -> tuple[Table, dict[str, Table]]:
-    common, groups = parse_memory(_read(repo / FWIKI_MEMORY), skipped)
+    source = fwiki_source(repo)
+    common, groups = (parse_table if source.name == Path(TABLE_FILE).name else parse_memory)(_read(source), skipped)
     for p in sorted((repo / "Wiki_Pages").rglob("*.md")):
         d = re.search(r"(\d{4}-\d{2}-\d{2})$", p.stem)
         if before and d and d.group(1) >= before:
@@ -405,7 +414,7 @@ def to_entries(table: Table) -> list[dict]:
 
 def build(repo: Path, fwiki: bool, rules: Path | None = None,
           before: str | None = None) -> tuple[dict, list[str], list[str]]:
-    """→(對照表, 略過的條目, 規則沒列到的分組)。規則只用在公事庫的寫法(朋友的表格自己寫了分組)。"""
+    """→(對照表, 略過的條目, 規則沒列到的分組)。規則只用在公事庫(分組是會議系列名;朋友的表格自己寫好了分組)。"""
     skipped: list[str] = []
     if fwiki:
         common, groups = parse_fwiki(repo, skipped, before)
@@ -482,7 +491,8 @@ def unsafe_out(cfg: Config, out: Path) -> Path | None:
 # -- 每一輪 ----------------------------------------------------------------------------
 
 def _source(cfg: Config) -> Path:
-    return cfg.repo(cfg.target_repo).repo_dir / (FWIKI_MEMORY if cfg.glossary_fwiki else TABLE_FILE)
+    repo = cfg.repo(cfg.target_repo).repo_dir
+    return fwiki_source(repo) if cfg.glossary_fwiki else repo / TABLE_FILE
 
 
 def _stat(p: Path | None) -> list:

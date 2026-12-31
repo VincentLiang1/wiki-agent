@@ -20,7 +20,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import gitsync
+from . import attachments, gitsync
 from .config import FuturesConfig
 from .i18n import L, N_
 from .mover import is_dataless
@@ -83,6 +83,9 @@ def _group(cands: list[Candidate]) -> list[list[Candidate]]:
     for c in cands:
         groups[(str(Path(c.rel).parent), Path(c.rel).stem)].append(c)
     return [sorted(g, key=lambda c: c.rel) for _, g in sorted(groups.items())]
+
+
+EMPTY_DIR_AGE = 3600     # 秒;附件資料夾空了這麼久才刪
 
 
 class FolderInbox:
@@ -150,7 +153,24 @@ class FolderInbox:
         c.path.unlink()
 
     def finish(self) -> None:
-        pass
+        """清掉收空的會議附件資料夾(§3.5)。只用 rmdir:裡面還有任何東西(含 `.名稱.icloud` 佔位檔)就留著。
+        剛空的先不刪:App 可能正要再放一份進去。別的子資料夾是使用者自己建的,不動。"""
+        for top in (self.root, self.root / attachments.PERSONAL_INBOX_DIR):
+            base = top / attachments.DIR
+            try:
+                if not base.resolve().is_relative_to(self.root.resolve()):
+                    continue      # 連結指到收件匣外面:別人的資料夾不可刪
+                dirs = [d for d in base.iterdir() if d.is_dir() and not d.is_symlink()]
+            except OSError:
+                continue
+            for d in dirs:
+                try:
+                    st = d.stat()
+                    # 也看 ctime:同步程式可能把修改時間設成手機那邊的舊時間,剛同步下來、檔案還沒到的會被當成空很久了
+                    if time.time() - max(st.st_mtime, st.st_ctime) > EMPTY_DIR_AGE and not any(d.iterdir()):
+                        d.rmdir()
+                except OSError as e:
+                    log.info(L("%s:空的附件資料夾這輪沒刪成 %s:%s"), self.name, d.name, e)
 
 
 class GitError(Exception):

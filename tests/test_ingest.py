@@ -1045,6 +1045,21 @@ def test_name_corrections_edited_in_the_middle_still_waits_for_a_person(env):
     assert not (fwiki / ".git" / "rebase-merge").exists()
 
 
+def test_fwiki_correction_table_changed_on_both_sides_is_settled(env):
+    """公事庫的校正檔換成表格以後(使用者 2026-12-30)也走朋友版那套合併:兩邊加的列都留;改到同一列留這台的、寫進摘要。"""
+    head = "# 名詞校正\n\n| 聽錯的寫法 | 正確寫法 | 分組 |\n| --- | --- | --- |\n"
+    _diverge(env, "memory/name-corrections.md", head + "| 王小明 | 王筱明 | |\n",
+             lambda b: b.replace("王筱明", "王曉茗") + "| 陳大明 | 陳達明 | |\n",
+             lambda b: b.replace("王筱明", "王曉銘") + "| 林大明 | 林達明 | 週會 |\n")
+
+    r = ingest(env["cfg"])
+
+    assert not any("待人處理" in a for a in r.alerts), r.alerts
+    table = git("show", "master:memory/name-corrections.md", cwd=env["f_remote"])
+    assert "王曉銘" in table and "王曉茗" not in table and "陳達明" in table and "林達明" in table
+    said = "".join(f.read_text(encoding="utf-8") for f in env["cfg"].summaries_dir.glob("*.md"))
+    assert "沒用「王曉茗」" in said
+
 
 PAGE = "Wiki_Pages/乙/待辦清單.md"
 TODO = "# 待辦清單\n\n## 待辦\n\n- [ ] 甲項\n- [ ] 乙項照舊版數字簽出\n- [ ] 丙項\n"

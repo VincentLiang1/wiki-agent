@@ -44,7 +44,7 @@ FAKE_CLAUDE_GLOSSARY  照提示把這段寫進 memory/name-corrections.md(朋友
 FAKE_CLAUDE_SCOPE  回報的 scope(回報格式有這欄才交;預設 company)。personal:公事庫什麼都不寫、不 commit,
                     只在個人 WIKI 副本建頁(FAKE_CLAUDE_STAGE 沒設就當成 new);personal_commit:回報 personal 卻照常 commit 公事庫
 FAKE_CLAUDE_PERSONAL_GROUP  回報的 personal_group(預設:scope 是 personal 時「健康生活」,其餘空字串)
-參數記在 FAKE_CLAUDE_ARGS。
+參數記在 FAKE_CLAUDE_ARGS,提示記在 FAKE_CLAUDE_PROMPTS(一筆一行 JSON)。
 """
 import json
 import os
@@ -60,6 +60,9 @@ if os.environ.get("FAKE_CLAUDE_ARGS"):
     with open(os.environ["FAKE_CLAUDE_ARGS"], "a", encoding="utf-8") as f:
         f.write(json.dumps(args, ensure_ascii=False) + "\n")
 prompt = sys.stdin.read()
+if os.environ.get("FAKE_CLAUDE_PROMPTS"):
+    with open(os.environ["FAKE_CLAUDE_PROMPTS"], "a", encoding="utf-8") as f:
+        f.write(json.dumps(prompt, ensure_ascii=False) + "\n")
 mode = os.environ.get("FAKE_CLAUDE_MODE", "ok")
 _group_schema = json.loads(args[args.index("--json-schema") + 1])["properties"]["group"]
 if "enum" in _group_schema and not _group_schema["enum"]:

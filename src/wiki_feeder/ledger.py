@@ -9,6 +9,7 @@ import os
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -55,6 +56,19 @@ CREATE TABLE IF NOT EXISTS duplicates (
     seen_at       TEXT NOT NULL
 );
 """
+
+
+class Received(NamedTuple):
+    """收過的一份與它目前的處理狀態(會議附件對會議用,attachments.py)。"""
+    sha256: str
+    original_path: str
+    path: str                       # 目前位置
+    convert_status: str | None      # None = 還沒轉
+    convert_attempts: int
+    status: str | None              # 攝入狀態;None = 還沒開始
+    attempts: int
+    repo: str | None
+    result: str | None
 
 
 class Ledger:
@@ -172,6 +186,23 @@ class Ledger:
         return self._db.execute(
             """SELECT g.sha256, COALESCE(g.raw_path, i.dest_path) FROM ingests g
                JOIN items i ON i.sha256 = g.sha256 WHERE g.status = 'ingesting' ORDER BY i.taken_at""").fetchall()
+
+    def received(self) -> list[Received]:
+        """收過的每一份,舊的在前。"""
+        return [Received(*r) for r in self._db.execute(
+            """SELECT i.sha256, i.original_path, COALESCE(g.raw_path, i.dest_path), c.status, COALESCE(c.attempts, 0),
+                      g.status, COALESCE(g.attempts, 0), g.repo, g.result
+               FROM items i LEFT JOIN conversions c ON c.sha256 = i.sha256
+               LEFT JOIN ingests g ON g.sha256 = i.sha256 ORDER BY i.taken_at, i.rowid""")]
+
+    def arrivals(self) -> list[tuple[str, str]]:
+        """每一次送來的 (sha256, 原路徑),含內容早就收過、只清了來源的。"""
+        return self._db.execute("SELECT sha256, original_path FROM items "
+                                "UNION SELECT sha256, original_path FROM duplicates").fetchall()
+
+    def original_path(self, sha256: str) -> str:
+        row = self._db.execute("SELECT original_path FROM items WHERE sha256 = ?", (sha256,)).fetchone()
+        return row[0] if row else ""
 
     def ingest_row(self, sha256: str) -> dict | None:
         cur = self._db.execute("SELECT * FROM ingests WHERE sha256 = ?", (sha256,))

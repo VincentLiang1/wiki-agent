@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from wiki_feeder import doc2md
+from wiki_feeder import attachments, doc2md
 
 
 def _real_home() -> Path | None:
@@ -184,3 +184,17 @@ def test_receipt_rows_match_the_phone_sample(samples, tmp_path):
     (tmp_path / receipts.FILE).write_text(sec["input"], encoding="utf-8")
     rows, done = receipts.read(tmp_path)
     assert {r["sha256"]: r["pages"] for r in rows} == sec["pages"] and done
+
+
+def test_folder_attachments_are_tied_to_their_meeting(tmp_path, samples):
+    """電腦知識庫模式的會議附件(spec §2.10):App 放的資料夾認得出是哪一場;檔頭列的 sha256 全讀得到、順序不變
+    (檔名裡有引號也一樣),沒列的那份讀不到。"""
+    s = samples["folder_attachments"]
+    stem = attachments.meeting_of(f"{s['attachment_folder']}/報價單.pdf")
+    assert stem is not None and stem == attachments._meeting_stem(s["meeting_file"])
+    assert attachments._same(stem, s["meeting_file"][:18] + "改過的標題")      # 前綴 YYYY-MM-DD_HHMMSS_
+    md = tmp_path / s["meeting_file"]
+    md.write_text(s["output"], encoding="utf-8")
+    assert attachments._listed(md) == s["attachments_sha256"] and len(s["attachments"]) == len(s["attachments_sha256"])
+    md.write_text(s["input"], encoding="utf-8")
+    assert attachments._listed(md) == []

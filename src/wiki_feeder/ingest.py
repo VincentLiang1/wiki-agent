@@ -52,7 +52,7 @@ from datetime import datetime
 from pathlib import Path, PureWindowsPath
 from typing import Any, Collection
 
-from . import gitsync, glossary, rawcopy, receipts, rulewatch, toolgaps
+from . import attachments, gitsync, glossary, rawcopy, receipts, rulewatch, toolgaps
 from .collect import _alert, _forget_alerts, heartbeat, run_lock
 from .config import LEGACY_DISCARD, LEGACY_PENDING, Config, RepoConfig
 from .doc2md import DIRECT_READ_EXTS, SIDECAR_EXT, TEXT_EXTS
@@ -116,7 +116,7 @@ RESULT_SCHEMA = {
 SCOPE_COMPANY, SCOPE_PERSONAL = "company", "personal"
 # 收件匣裡這個資料夾底下的檔:使用者投遞時就指定只進個人庫,不經 claude 判斷(sidecar「原路徑」的第一段,不分大小寫)。
 # 英文名:使用者 2026-10-26 不要中文資料夾名
-PERSONAL_INBOX_DIR = "Personal"
+PERSONAL_INBOX_DIR = attachments.PERSONAL_INBOX_DIR
 
 _PROMPT ="""本次為 wiki-feeder 自動攝入:無人值守,沒有人可以回答問題。請依本庫 CLAUDE.md 的攝入流程,攝入下面這一份原件,而且只處理這一份。
 
@@ -214,6 +214,7 @@ _SCOPE_RULE = ("\n   **歸屬:先判斷這份該攝入本庫,還是只進個人 
                "(程式不用)。scope 填 company 時 personal_group 填空字串,其餘照原本的流程。")
 _SCOPE_FORCED = ("- ⚠️ 使用者投遞到收件匣的「" + PERSONAL_INBOX_DIR + "」資料夾,已指定這份**只進個人 WIKI**:scope 一律填 "
                  "personal,本庫什麼都不改、不 commit\n")
+_SCOPE_FOLLOWS = ("- ⚠️ 這份是一場**只進個人 WIKI** 的會議的附件,跟著那場會議走:scope 一律填 personal,本庫什麼都不改、不 commit\n")
 MANAGED_DENY = ["Bash(git add:*)", "Bash(git commit:*)"]
 # 代管的庫連 git-add／git-commit 子命令也不給(permission_flags 從 tools_allow 拿掉;子命令本身也拒絕)
 # 程式代管的庫(朋友)才給:名詞校正表由攝入的 claude 維護,程式轉成會議助手的名詞對照表(glossary.py,§5.14)。
@@ -853,7 +854,7 @@ def merge_recent(base: str, upstream: str, mine: str) -> str | None:
     return merged_rest.replace(_RECENT_MARK, "\n" + "".join(merged) + "\n")
 
 
-APPEND_ONLY = "memory/asr-name-corrections.md"
+APPEND_ONLY = "memory/asr-name-corrections.md"      # 公事庫的舊寫法;換成 glossary.TABLE_FILE 之後停止維護
 
 
 def merge_appended(base: str, upstream: str, mine: str) -> str | None:
@@ -870,7 +871,7 @@ PAGES = MANAGED_ROOT   # 內容頁:Wiki_Pages/ 底下的 .md(index.md 走 merge_
 
 
 def merge_table(base: str, upstream: str, mine: str) -> str | None:
-    """朋友的名詞校正表(glossary.TABLE_FILE)三方合併:手機 App、雲端排程、這台電腦都會加列(使用者 2026-12-30)。
+    """名詞校正表(glossary.TABLE_FILE,朋友的庫與公事庫)三方合併:手機 App、雲端排程、這台電腦都會加列(使用者 2026-12-30)。
     base 空的 = 兩邊各自新建。合完逐條核對:兩邊加的都在、任一邊刪的不在、沒有多出來的,而且同一個聽錯的寫法
     沒有變成兩種正確寫法;對不上、或兩邊改到同一列 → None,改由 glossary.settle 照內容合、選了什麼寫進信裡。"""
     base, upstream, mine = ("".join(_lines(t)) for t in (base, upstream, mine))
@@ -916,7 +917,7 @@ def _resolve_conflicts(cfg: Config, rc: RepoConfig, merged: list[str] | None, ch
     Windows 改講義與 Mac 攝入履歷同一分鐘推,履歷那筆卡在本機三個小時等人解。
     音譯對照 asr-name-corrections.md 每場會議在檔尾加一行,兩邊同時攝入一定撞在檔尾。2026-10-28 12:55 實例:
     Windows 攝入 PQC 研討會、Mac 攝入集團AI 進度報告同一分鐘推,寄了「待人處理」,人解的結果就是兩行都留。
-    朋友的名詞校正表 name-corrections.md 走 merge_table,接不住的 glossary.settle 選邊、不等人(2026-12-30)。
+    名詞校正表 name-corrections.md 走 merge_table,接不住的 glossary.settle 選邊、不等人(2026-12-30)。
     內容頁(Wiki_Pages/ 底下的 .md)撞在同一處:一邊只加行、或只有一邊改,兩邊都留(_merge_rest;使用者 2026-12-24
     「以後應該也要照做,不要我介入」)。合過的內容頁記進 merged,摘要列出來讓人事後看。
     兩邊改到同一行、圖檔與其他檔的衝突照舊等人。
@@ -1149,7 +1150,11 @@ def ingest(cfg: Config) -> IngestReport:
                             log.warning(L("%s:手動修改快照沒推成,下一輪再試:%s"), rc.repo_dir.name, e)
                 # 捷徑寫的 X.json 排最後:主檔攝入時要從 _待處理/ 讀它寫進提示
                 cands = sorted(ledger.ingest_candidates(cfg.ingest_max_attempts), key=lambda c: c[2] == "sidecar")
-            if any(kind not in ("ours", "sidecar") for _, _, kind in cands):
+                # 會議的附件排在會議後面:先有會議那一頁,附件的重點才有地方寫(§5.18)
+                cands.sort(key=lambda c: attachments.meeting_of(ledger.original_path(c[0])) is not None)
+            # 只剩附件在等會議時不必每分鐘檢查兩個庫;迴圈裡照樣再看一次(同一輪會議的狀態會變)
+            if any(kind not in ("ours", "sidecar") and not attachments.waiting(cfg, ledger, ledger.original_path(sha))
+                   for sha, _, kind in cands):
                 # 庫不乾淨、pull 失敗是整輪的問題:記在每一筆的重試次數上,三分鐘內所有待攝入的
                 # 都會變成「已停止重試」,原因排除後也不會自己恢復
                 try:
@@ -1163,6 +1168,9 @@ def ingest(cfg: Config) -> IngestReport:
                     # 上一筆 STOP 了,或這輪跑到一半被外面停住(換版實測判定失守):剩下的都不攝入(§6.6)
                     log.warning(L("攝入:這輪中途出現停止檔,剩下的不攝入"))
                     break
+                if attachments.waiting(cfg, ledger, ledger.original_path(sha)):
+                    log.info(L("攝入:%s 是會議的附件,等那場會議先寫好"), Path(path).name)
+                    continue
                 heartbeat(cfg.ingest_lock_path)
                 try:
                     o = _one(cfg, ledger, sha, Path(path), kind, report)
@@ -1539,14 +1547,15 @@ def _prompt(target: RepoConfig, raw: Path, side: dict, user_text: str, groups: l
             lang: str = SOURCE, pending: str = LEGACY_PENDING, discard: str = LEGACY_DISCARD,
             personal: tuple[str, list[str] | None] | None = None, forced_personal: bool = False,
             scratch: Path | None = None, same: list[str] | None = None,
-            raw_copy: tuple[str, list[str]] | None = None) -> str:
+            raw_copy: tuple[str, list[str]] | None = None, meeting: str = "") -> str:
     """stage 是個人庫副本(沒有回填的單庫設定是 None,提示不提個人庫);程式代管 git 的庫叫 claude 不要 commit;
     庫裡沒有 tools/make_handout.py 就不提重產講義。lang 是介面語言:繁中以外在最後附「回報與 commit message
     用哪種語言」(PROMPT_LANG);提示本身維持繁中(安全規則有測試與突變釘住)。
     personal 是 (個人庫原件樹的資料夾名, 群組清單):給了(而且有副本)才要 claude 判斷歸屬;forced_personal = 使用者
     投遞到「Personal」資料夾,已指定只進個人庫。
     same 是原件樹裡跟這份逐位元相同的檔(不含它自己;程式用雜湊比好的),None = 沒比、不提。
-    raw_copy 是 (原件不可複製到個人原件樹的原因、可以就空字串, 個人原件樹裡已有的同一份),None = 不提(§5.17)。"""
+    raw_copy 是 (原件不可複製到個人原件樹的原因、可以就空字串, 個人原件樹裡已有的同一份),None = 不提(§5.17)。
+    meeting 是會議附件那一段(attachments.prompt,§5.18),不是附件、沒有附件就空字串。"""
     scoped = personal is not None and stage is not None
     conv = side.get("轉寫", {})
     raw_rel = target.raw_root.name + "\\" + "\\".join(raw.relative_to(target.raw_root).parts)
@@ -1576,7 +1585,8 @@ def _prompt(target: RepoConfig, raw: Path, side: dict, user_text: str, groups: l
     meta_txt = "\n".join(f"  - {k}:{v}" for k, v in meta.items() if v not in (None, "", []))
     user = f"- 擷取時使用者寫下的 sidecar(行事曆事件、與會者、補述):{user_text}\n" if user_text else ""
     if scoped and forced_personal:
-        user += _SCOPE_FORCED
+        user += _SCOPE_FORCED if _forced_personal(side) else _SCOPE_FOLLOWS
+    user += meeting
     if side.get("使用者補充"):
         # reingest:使用者看過摘要後確認要攝入,背景說明優先於攝入時自己的判斷
         where = "(decision 不可填 skipped;歸本庫還是個人 WIKI 照背景說明與第 5 條判斷)" if scoped else "本庫(decision 不可填 skipped)"
@@ -1850,7 +1860,12 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
     # 歸屬判斷:有個人庫(回填)而且不是代管的庫才有
     personal = rawcopy.personal_repo(cfg)
     p_groups = groups_of(personal.raw_root, cfg.raw_skip_dirs) if personal is not None else None
-    forced = personal is not None and _forced_personal(side)
+    rel = str(side.get("原路徑") or "")
+    # 會議只進個人庫的,附件跟著走:私人會議的附件不可進公事庫
+    follows = personal is not None and attachments.follows_private(ledger, rel, personal.key)
+    forced = personal is not None and (_forced_personal(side) or follows)
+    meeting = attachments.prompt(cfg, ledger, personal if forced and personal is not None else target, rel, raw,
+                                 stage if forced else None, judged=personal is not None and not forced)
     schema = _schema(groups, backfill=stage is not None, managed=target.managed, personal_groups=p_groups)
     # 暫存資料夾:長 commit message(自己 commit 的庫)、fetch-page 抓的整頁文字(代管的庫也要,使用者 2026-12-28)
     scratch = prepare_scratch(cfg)
@@ -1869,13 +1884,15 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
     # 先記「攝入中」才叫 claude:這之後當掉,下一輪開頭看得到它而 STOP,不會補推沒驗證的 commit、再攝入一次。
     # 回報欄同時清空:上一次失敗的嘗試存下的回報(連同它的攝入前 HEAD)若留著,這次在 claude 回報前當掉,
     # finish-stopped 會拿舊回報把中間別筆攝入的 commit 也算成這一筆的
-    ledger.ingest_set(sha, "ingesting", raw_path=str(raw), result=None)
+    # 只留「上次判成個人的」這個記號:這份若一直攝入不成,它的附件才知道不可進公事庫(§5.18)
+    private = attachments.said_private(prev["result"]) if prev else False
+    ledger.ingest_set(sha, "ingesting", raw_path=str(raw), result=json.dumps({"private": True}) if private else None)
     heartbeat(cfg.ingest_lock_path)   # 上面 pull 兩個庫最久各 5 分鐘,claude 最久一小時:分段跳,免得被當成卡住
     try:
         r = subprocess.run(args, input=_prompt(target, raw, side, user_text, groups, cfg.ingest_tools_cmd, stage,
                                                 cfg.backfill_forbidden, cfg.lang, cfg.pending_name, cfg.discard_name,
                                                 (personal.raw_root.name, p_groups) if personal is not None else None,
-                                                forced, scratch, same, (no_copy, have) if personal is not None else None),
+                                                forced, scratch, same, (no_copy, have) if personal is not None else None, meeting),
                            cwd=target.repo_dir,
                            capture_output=True, text=True, timeout=cfg.ingest_timeout)
     except (OSError, subprocess.SubprocessError) as e:
@@ -1910,7 +1927,8 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
         raise env_problem(L("claude 連不上 API:{err}", err=str(out.get('result'))[:200]))
     # 先存下回報與攝入前的 HEAD:這筆若 STOP,人(或自動修理)檢查後用 finish-stopped 照同一份回報補完
     ledger.ingest_set(sha, "ingesting", raw_path=str(raw),
-                      result=json.dumps({"claude": result, "before": before}, ensure_ascii=False))
+                      result=json.dumps({"claude": result, "before": before, **({"private": True} if private else {})},
+                                        ensure_ascii=False))
     if target.git_outside and git_pointer(target.repo_dir) != cfg.outside_git_dir.resolve():
         # 指標檔被改掉:之後的 git 全看別的庫,驗證就不算數了(§5.15)
         raise IngestError(L("STOP:攝入後 {repo} 的 .git 指標檔被改掉或刪掉了,驗證不了這一筆,停止後續攝入待人檢查",
@@ -1948,6 +1966,13 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
                             "(自動修理不補完這一種)", repo=target.repo_dir.name, what=L(STOP_GUARDED),
                             paths=L("、").join(guarded[:5]), more="⋯" if len(guarded) > 5 else ""),
                           kind=STOP_GUARDED)
+    in_target = any(c["repo"] == target.repo_dir.name for c in commits)
+    if forced and in_target:
+        # 指定不進公事庫,它卻 commit 了:推上去之前要人看(私人內容不可進公事庫)。排在大量刪減、留下修改之前:
+        # 那兩種 finish-stopped 補得完,自動修理會把私人內容推上主線(2026-12-31 審查實測)
+        raise IngestError(L("STOP:{name} 投遞在「{dir}」資料夾、指定只進個人 WIKI,攝入卻在 {repo} commit 了,"
+                            "停止後續攝入待人檢查(要撤回就 reset 掉那個 commit)", name=raw.name,
+                            dir=PERSONAL_INBOX_DIR if _forced_personal(side) else attachments.DIR, repo=target.repo_dir.name))
     added, deleted, shrank = diff_lines(target, before[target.key])
     if shrank:
         raise IngestError(L("STOP:攝入後 {repo} {what} {n} 個檔:{paths}{more},"
@@ -1966,24 +1991,19 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
         o = Outcome(raw.name, "discarded", str(dest), questions=result.get("questions", []),
                     notes=[L("攝入判斷不該攝入:{reason}", reason=result.get('skip_reason') or L("未說明"))],
                     summary=result.get("summary", ""))
+        private = private or result.get("scope") == SCOPE_PERSONAL     # 不收的會議,附件照樣要知道它是私人的
         ledger.ingest_set(sha, "discarded", repo=target.key, raw_path=str(dest),
-                          result=json.dumps(o.__dict__, ensure_ascii=False))
+                          result=json.dumps({**o.__dict__, **({"private": True} if private else {})}, ensure_ascii=False))
         try:
             receipts.queue_same(cfg, ledger, sha, dest)     # 這輪最後由 catch_up 寫
         except Exception as e:  # noqa: BLE001
             log.warning(L("收件紀錄沒寫成,下一輪再試:%s"), e)
         return o
-    in_target = any(c["repo"] == target.repo_dir.name for c in commits)
     scope_notes = []
     scope = SCOPE_PERSONAL if forced else str(result.get("scope") or SCOPE_COMPANY)
     if personal is None:
         scope = SCOPE_COMPANY
     if scope == SCOPE_PERSONAL and in_target:
-        if forced:
-            # 使用者指定不進公事庫,它卻 commit 了:推上去之前要人看(私人內容不可進公事庫)
-            raise IngestError(L("STOP:{name} 投遞在「{dir}」資料夾、指定只進個人 WIKI,攝入卻在 {repo} commit 了,"
-                                "停止後續攝入待人檢查(要撤回就 reset 掉那個 commit)", name=raw.name, dir=PERSONAL_INBOX_DIR,
-                                repo=target.repo_dir.name))
         # 回報與做的事對不上:commit 已在公事庫、驗證也過了,照公事處理,摘要提醒人看
         scope = SCOPE_COMPANY
         scope_notes.append(L("攝入回報這份只進個人 WIKI,卻在 {repo} commit 了:照公事處理,不對的話 revert",
