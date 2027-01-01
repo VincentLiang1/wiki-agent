@@ -1,5 +1,13 @@
 [
  {
+  "source": "a830c1c",
+  "date": "2027-01-01",
+  "needs_human": false,
+  "zh-Hant": "- 只改說明文件:安裝說明與〈什麼是 LLM Wiki〉講手機整理的地方改了幾個字。程式沒有變化\n- 不必做任何事",
+  "zh-Hans": "- 只改说明文档:安装说明与〈什么是 LLM Wiki〉讲手机整理的地方改了几个字。程序没有变化\n- 不必做任何事",
+  "en": "- Docs only: small wording changes about organizing on the phone in the install guides and What is an LLM Wiki?. The program itself has not changed\n- Nothing to do"
+ },
+ {
   "source": "7c29c97",
   "date": "2027-01-01",
   "needs_human": false,
