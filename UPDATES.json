@@ -1,5 +1,13 @@
 [
  {
+  "source": "7c29c97",
+  "date": "2027-01-01",
+  "needs_human": false,
+  "zh-Hant": "- 只改說明文件:README 講行動知識庫的那一段改了幾個字。程式沒有變化\n- 不必做任何事",
+  "zh-Hans": "- 只改说明文档:README 讲移动知识库的那一段改了几个字。程序没有变化\n- 不必做任何事",
+  "en": "- Docs only: small wording change in the README paragraph about Mobile LLM Wiki. The program itself has not changed\n- Nothing to do"
+ },
+ {
   "source": "8beccb2",
   "date": "2027-01-01",
   "needs_human": false,
