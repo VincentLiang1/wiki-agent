@@ -125,7 +125,7 @@ Claude fixes the page and also records the correction in the knowledge base's na
 
 ## (Optional) Let your phone organize it too: put the wiki on GitHub
 
-From Notetaker app 2.0.0, Claude on phone can organize the same wiki on a schedule, so this computer doesn't have to stay on. To do that, put the wiki in a private GitHub repo of your own:
+From Notetaker app V2 on, Claude on phone can organize the same wiki on a schedule, so this computer doesn't have to stay on. To do that, put the wiki in a private GitHub repo of your own:
 
 ⚠️ PDFs, photos and recordings placed directly **inside** the wiki folder (`WIKI`) are uploaded too, **including ones you deleted earlier**. If you don't want that, don't start the steps below
 

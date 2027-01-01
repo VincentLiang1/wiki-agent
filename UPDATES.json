@@ -1,5 +1,13 @@
 [
  {
+  "source": "978d897",
+  "date": "2027-01-02",
+  "needs_human": false,
+  "zh-Hant": "- 只改說明文件:手機 App 的新版本改寫成「V2」,不再寫「2.0.0」。程式沒有變化\n- 不必做任何事",
+  "zh-Hans": "- 只改说明文档:手机 App 的新版本改写成「V2」,不再写「2.0.0」。程序没有变化\n- 不必做任何事",
+  "en": "- Docs only: the new version of the phone app is now written as \"V2\" instead of \"2.0.0\". The program itself has not changed\n- Nothing to do"
+ },
+ {
   "source": "a830c1c",
   "date": "2027-01-01",
   "needs_human": false,

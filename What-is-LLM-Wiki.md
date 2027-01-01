@@ -40,7 +40,7 @@ An AI has read a lot of public material on the internet, but it **knows nothing 
 
 ## Two ways to build one: phone only, or with a computer
 
-Install the Notetaker app on your phone (version 2.0.0 or later), then choose who does the organizing:
+Install the Notetaker app on your phone (V2 or later), then choose who does the organizing:
 
 | | Phone only (recommended) | My computer |
 | --- | --- | --- |
