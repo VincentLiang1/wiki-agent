@@ -208,11 +208,11 @@ def test_empty_attachment_folder_is_removed_only_when_old_and_empty(e, monkeypat
     assert empty.is_dir()
 
     now = time.time()
-    monkeypatch.setattr(inboxes.time, "time", lambda: now + 3000)
+    monkeypatch.setattr(inboxes.time, "time", lambda: now + 9 * 86400)
     collect(c)
-    assert empty.is_dir()            # 還不到一小時
+    assert empty.is_dir()            # 還不到 10 天
 
-    monkeypatch.setattr(inboxes.time, "time", lambda: now + 7200)
+    monkeypatch.setattr(inboxes.time, "time", lambda: now + 11 * 86400)
     collect(c)
     assert not empty.exists() and root.is_dir()
     assert mine.is_dir() and (stub / ".報價單.pdf.icloud").exists()

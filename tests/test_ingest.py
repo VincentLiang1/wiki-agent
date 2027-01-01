@@ -1097,6 +1097,87 @@ def test_content_page_changed_on_the_same_line_by_both_still_waits_for_a_person(
     assert not (fwiki / ".git" / "rebase-merge").exists()
 
 
+GEN = "Wiki_Pages/圖/_統計.md"
+GEN_SCRIPT = "Wiki_Pages/圖/_gen.py"
+GEN_PY = """import sys
+from pathlib import Path
+root = Path("Wiki_Pages")
+lines = [x for p in sorted(root.glob("*/*.md")) if not p.name.startswith("_")
+         for x in p.read_text(encoding="utf-8").splitlines() if x.startswith("- ")]
+Path("Wiki_Pages/圖/_統計.md").write_text(f"總數:{len(lines)}\\n", encoding="utf-8")
+"""
+
+
+def _generated_conflict(env, script: str = GEN_PY, configured: bool = True, managed: bool = False):
+    """兩邊各在內容頁加一行(撞在同一處)、各自重產過統計檔(總數不同,也撞在一起)。回傳改過設定的 Config。"""
+    fwiki, c = env["fwiki"], env["cfg"]
+    for path, text in ((GEN, "總數:3\n"), (GEN_SCRIPT, script)):
+        (fwiki / path).parent.mkdir(parents=True, exist_ok=True)
+        (fwiki / path).write_text(text, encoding="utf-8")
+
+    def side(where: Path, total: int, edit):
+        def run(base: str) -> str:
+            (where / GEN).write_text(f"總數:{total}\n", encoding="utf-8")
+            return edit(base)
+        return run
+
+    _diverge(env, PAGE, TODO, side(env["tmp"] / "other", 5, lambda b: b + "- [ ] 丁項\n- [ ] 戊項\n"),
+             side(fwiki, 4, lambda b: b + "- [ ] 己項\n"))
+    if not configured:
+        return c
+    rc = replace(c.repos[0], generated=(GEN,), regenerate=((sys.executable, GEN_SCRIPT),), managed=managed)
+    return replace(c, repos=(rc, *c.repos[1:]))
+
+
+def test_generated_file_conflict_is_regenerated_from_the_merged_pages(env):
+    """2026-12-31 實例:Windows 健檢與 Mac 回填同時推 WIKI,只因自動產生的圖譜統計撞在一起,寄了「待人處理」、
+    兩個庫的攝入都停住。產生檔不合併:內容頁合好之後重跑腳本,數字要照合併後的頁算(兩邊的數字都不對)。"""
+    c = _generated_conflict(env)
+
+    r = ingest(c)
+
+    assert not any("待人處理" in a for a in r.alerts), r.alerts
+    assert _remote_log(env["f_remote"])[:2] == ["docs(ingest): mac", "windows 攝入"]
+    page = git("show", f"master:{PAGE}", cwd=env["f_remote"])
+    assert "丁項" in page and "戊項" in page and "己項" in page
+    assert git("show", f"master:{GEN}", cwd=env["f_remote"]) == "總數:6\n"
+    assert r.merged == [f"FWIKI `{PAGE}`"]      # 產生檔沒有合併過,不用人事後看
+    assert not git("status", "--porcelain", cwd=env["fwiki"])
+
+
+def _waits_for_a_person(env, c) -> None:
+    r = ingest(c)
+    assert any("待人處理" in a for a in r.alerts), r.alerts
+    assert _remote_log(env["f_remote"])[0] == "windows 攝入"
+    assert git("log", "-1", "--format=%s", cwd=env["fwiki"]).strip() == "docs(ingest): mac"
+    assert not (env["fwiki"] / ".git" / "rebase-merge").exists()
+
+
+@pytest.mark.parametrize("script", [
+    pytest.param(GEN_PY + "sys.exit(3)\n", id="失敗"),
+    pytest.param("pass\n", id="沒有寫、衝突記號還在"),
+    pytest.param(GEN_PY + "Path('Wiki_Pages/圖/_統計.md').write_text('')\n", id="寫成空的"),
+    pytest.param(GEN_PY + "Path('Wiki_Pages/index.md').write_text('x')\n", id="動到別的檔"),
+    pytest.param(GEN_PY + "Path('多出來的.txt').write_text('x')\n", id="多留一個檔"),
+])
+def test_generated_file_waits_for_a_person_when_the_script_misbehaves(env, script):
+    _waits_for_a_person(env, _generated_conflict(env, script))
+
+
+@pytest.mark.parametrize("how", [{"configured": False}, {"managed": True}])
+def test_library_scripts_are_not_run_unless_named_in_the_owner_settings(env, monkeypatch, how):
+    """重產會執行庫裡的腳本:沒指名的庫、代管的庫(朋友的,遠端內容不可信)絕不執行。"""
+    from wiki_feeder import ingest as ing
+    ran = env["tmp"] / "ran"
+    c = _generated_conflict(env, f"open({str(ran)!r}, 'w').close()\n" + GEN_PY, **how)
+    rc = c.repos[0]
+    git("fetch", "-q", "origin", "master", cwd=rc.repo_dir)
+    subprocess.run(["git", "rebase", "origin/master"], cwd=rc.repo_dir, capture_output=True)
+
+    assert not ing._resolve_conflicts(c, rc, [], [])
+    assert not ran.exists()
+
+
 def test_files_outside_wiki_pages_markdown_still_wait_for_a_person(env):
     """自動合併只收 Wiki_Pages/ 底下的 .md:同樣形狀的衝突在別的檔(tools/ 的程式、svg)照舊等人。"""
     fwiki = _diverge(env, "tools/x.md", TODO, lambda b: b.replace("照舊版數字", "照新版數字"),
@@ -2030,6 +2111,266 @@ def test_api_down_skips_the_round_without_counting_or_stopping(env, monkeypatch)
     assert len(_calls(env, "claude.jsonl")) == c.ingest_max_attempts + 1   # 每輪只試第一筆就停
     assert not c.ingest_stop_path.exists()
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
+    assert [o.status for o in ingest(c).outcomes] == ["done", "done"]
+
+
+def _retry_now(c, since_ago: float = 0) -> None:
+    """用量上限的暫停時間到了(可以順便把「第一次撞到」往前挪)。"""
+    d = json.loads(c.quota_path.read_text(encoding="utf-8"))
+    c.quota_path.write_text(json.dumps({**d, "since": d["since"] - since_ago, "retry_at": time.time() - 1}),
+                            encoding="utf-8")
+
+
+def test_usage_limit_pauses_everything_and_resumes_by_itself(env, monkeypatch):
+    """2027-01-01:撞到 5 小時上限,後面 11 份各記一次失敗、三輪後全部停止重試,上限重置了也不會自己恢復。"""
+    c = env["cfg"]
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "limit")
+    _feed(env, "a.txt", b"aaa")
+    _feed(env, "b.txt", b"bbb")
+
+    for _ in range(3):                              # 暫停中:只有第一輪叫過 claude,之後不叫
+        r = ingest(c)
+        assert r.outcomes == [] and r.alerts == []  # 會自己恢復,不寄信
+    assert len(_calls(env, "claude.jsonl")) == 1
+    for _ in range(c.ingest_max_attempts + 1):      # 時間到了再試一筆,還沒重置就再等
+        _retry_now(c)
+        assert ingest(c).outcomes == []
+    assert len(_calls(env, "claude.jsonl")) == c.ingest_max_attempts + 2
+    assert not c.ingest_stop_path.exists()
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
+    _retry_now(c)
+    assert [o.status for o in ingest(c).outcomes] == ["done", "done"]
+    assert not c.quota_path.exists()
+
+
+def test_long_usage_limit_is_reported(env, monkeypatch):
+    """每週上限可能要等好幾天:比 5 小時還久就要讓人知道;很久以前的紀錄不可讓下一次一撞到就寄信。"""
+    from wiki_feeder.ingest import QUOTA_ALERT
+
+    c = env["cfg"]
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "limit")
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT_SAID", "You've hit your weekly limit")     # 沒說何時重置:每 10 分鐘試
+    _feed(env, "a.txt", b"aaa")
+    assert ingest(c).alerts == []
+    _retry_now(c, since_ago=7 * 3600)
+    assert ingest(c).alerts == [QUOTA_ALERT]
+    c.quota_path.write_text(json.dumps({"since": time.time() - 9 * 86400, "retry_at": time.time() - 8 * 86400}))
+    assert ingest(c).alerts == []
+
+
+def _taipei(*a) -> float:
+    from datetime import timedelta, timezone
+    return datetime(*a, tzinfo=timezone(timedelta(hours=8))).timestamp()
+
+
+@pytest.mark.parametrize("said, now, want", [
+    ("You've hit your 5-hour limit · resets 12:30am (Asia/Taipei)", (2027, 1, 1, 0, 20), (2027, 1, 1, 0, 30)),
+    ("You've hit your 5-hour limit · resets 12:30am (Asia/Taipei)", (2026, 12, 31, 22, 0), (2027, 1, 1, 0, 30)),
+    ("You've hit your 5-hour limit · resets 3pm (Asia/Taipei)", (2027, 1, 1, 12, 0), (2027, 1, 1, 15, 0)),
+    ("You've hit your 5-hour limit · resets 12pm (Asia/Taipei)", (2027, 1, 1, 9, 0), (2027, 1, 1, 12, 0)),
+    ("You've hit your 5-hour limit · resets 6am (UTC)", (2027, 1, 1, 12, 0), (2027, 1, 1, 14, 0)),
+    ("You've hit your weekly limit · resets Jan 5, 9am (Asia/Taipei)", (2026, 12, 31, 12, 0), (2027, 1, 5, 9, 0)),
+    ("You've hit your weekly limit · resets Jan 5 at 9:15am (Asia/Taipei)", (2027, 1, 1, 12, 0), (2027, 1, 5, 9, 15)),
+    # 剛過重置時間又撞到:不可當成明天同一時間,白等 24 小時
+    ("You've hit your 5-hour limit · resets 12:30am (Asia/Taipei)", (2027, 1, 1, 0, 31), None),
+    ("You've hit your 5-hour limit · resets 11:50pm (Asia/Taipei)", (2027, 1, 1, 0, 20), None),        # 中間跨了午夜
+    ("You've hit your weekly limit · resets Mar 5, 9am (Asia/Taipei)", (2027, 1, 1, 12, 0), None),   # 久得不合理
+    ("You've hit your 5-hour limit · resets 12:30am (Mars/Base)", (2027, 1, 1, 0, 20), None),
+    ("You've hit your 5-hour limit · resets 25pm", (2027, 1, 1, 0, 20), None),
+    ("You've hit your weekly limit · resets Foo 5, 9am (Asia/Taipei)", (2027, 1, 1, 12, 0), None),
+    ("You've hit your 5-hour limit", (2027, 1, 1, 0, 20), None),
+])
+def test_reset_time_is_read_from_the_message(said, now, want):
+    """第一句照抄 2027-01-01 真的那次(使用者:讀得到重置時間就等到那時,不要 10 分鐘一直試)。"""
+    from wiki_feeder.ingest import reset_time
+
+    assert reset_time(said, _taipei(*now)) == (None if want is None else _taipei(*want))
+
+
+def test_windows_gets_time_zone_data():
+    """Windows 沒有系統時區資料:沒裝 tzdata 時 ZoneInfo("Asia/Taipei") 找不到,重置時間讀不出來。Mac 上跑測試看不出來。"""
+    import tomllib
+
+    deps = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+    assert any(d.startswith("tzdata") and "win32" in d for d in deps)
+
+
+def test_ingest_waits_until_the_reset_time(env, monkeypatch):
+    from wiki_feeder.ingest import QUOTA_ALERT, QUOTA_MARGIN
+
+    c = env["cfg"]
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "limit")
+    at = (datetime.now() + (datetime(2027, 1, 1, 3) - datetime(2027, 1, 1))).replace(second=0, microsecond=0)
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT_SAID", f"You've hit your 5-hour limit · resets {at.strftime('%I:%M%p').lower()}")
+    _feed(env, "a.txt", b"aaa")
+    assert ingest(c).alerts == []
+    d = json.loads(c.quota_path.read_text(encoding="utf-8"))
+    assert d["retry_at"] == at.timestamp() + QUOTA_MARGIN
+    assert ingest(c).outcomes == [] and len(_calls(env, "claude.jsonl")) == 1
+
+    # 要等兩天的(每週上限):一開始就讓人知道,不必等停了 6 小時
+    c.quota_path.unlink()
+    far = datetime.fromtimestamp(time.time() + 2 * 86400)
+    mon = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()[far.month - 1]
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT_SAID", f"You've hit your weekly limit · resets {mon} {far.day}, 9am")
+    assert ingest(c).alerts == [QUOTA_ALERT]
+
+
+def test_usage_limit_halfway_through_a_page_is_set_aside_and_redone(env, monkeypatch):
+    """寫到一半撞到上限:沒寫完的收進 git stash(不刪),不 STOP;重置後整筆重做,半成品不會混進去。"""
+    c = env["cfg"]
+    repo = c.repo(c.target_repo).repo_dir
+    index = (repo / "Wiki_Pages" / "index.md").read_text(encoding="utf-8")
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "limit")
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT", "page")
+    _feed(env, "a.txt", b"aaa")
+    r = ingest(c)
+    assert r.outcomes == [] and r.alerts == [] and not c.ingest_stop_path.exists()
+    assert git("status", "--porcelain", cwd=repo) == ""
+    assert "a.txt" in git("stash", "list", cwd=repo)
+    assert "改到一半" in git("show", "stash@{0}:Wiki_Pages/index.md", cwd=repo)
+    assert "寫到一半" in git("show", "stash@{0}^3:Wiki_Pages/會議與月報/a.md", cwd=repo)
+
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
+    _retry_now(c)
+    assert [o.status for o in ingest(c).outcomes] == ["done"]
+    assert (repo / "Wiki_Pages" / "index.md").read_text(encoding="utf-8") == index
+
+
+@pytest.mark.parametrize("left", ["rules", "commit", "raw", "overwrite"])
+def test_usage_limit_after_something_risky_still_stops(env, monkeypatch, left):
+    """撞到上限之前動了規則檔、commit 之後又留下半成品、弄丟或蓋掉原件(庫是乾淨的也算):不可當成「等重置就好」,照舊 STOP 等人。"""
+    c = env["cfg"]
+    (env["fraw"] / "會議與月報" / "既有.txt").write_text("原本的內容\n", encoding="utf-8")
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "limit")
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT", left)
+    _feed(env, "a.txt", b"aaa")
+    ingest(c)
+    assert c.ingest_stop_path.exists()
+    assert git("stash", "list", cwd=c.repo(c.target_repo).repo_dir) == ""
+
+
+def test_crash_after_overwriting_an_original_stops(env, monkeypatch):
+    """claude 當掉(或逾時)之前蓋掉了既有原件:庫是乾淨的,也要 STOP,不可只算這份失敗一次。"""
+    c = env["cfg"]
+    (env["fraw"] / "會議與月報" / "既有.txt").write_text("原本的內容\n", encoding="utf-8")
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "crash_overwrite")
+    _feed(env, "a.txt", b"aaa")
+    ingest(c)
+    assert "內容消失" in json.loads(c.ingest_stop_path.read_text(encoding="utf-8"))["原因"]
+
+
+def test_redone_file_says_what_was_set_aside(env, monkeypatch):
+    """stash 分不出是攝入寫的還是人那時剛好在改的:重做完那封摘要要說收走了哪些檔、在哪裡。"""
+    c = env["cfg"]
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "limit")
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT", "page")
+    _feed(env, "a.txt", b"aaa")
+    ingest(c)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
+    _retry_now(c)
+    (o,) = ingest(c).outcomes
+    assert any("stash" in n and "Wiki_Pages/index.md" in n for n in o.notes)
+    assert not c.quota_path.exists()
+
+
+def test_file_too_big_for_one_period_does_not_block_the_rest(env, monkeypatch):
+    """自己就用得完一個週期的檔:排到後面讓別的先做,連續三次就算失敗、寄信講檔名,不可無限從頭重來。"""
+    c = env["cfg"]
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "limit")
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT_ONLY", "a.txt")
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT_COST", "3.5")
+    _feed(env, "a.txt", b"aaa")
+    _feed(env, "b.txt", b"bbb")
+    assert ingest(c).outcomes == []
+    _retry_now(c)
+    assert [(o.name, o.status) for o in ingest(c).outcomes] == [("b.txt", "done")]     # a 又撞一次,b 先做完了
+    _retry_now(c)
+    _feed(env, "c.txt", b"ccc")
+    r = ingest(c)
+    assert [(o.name, o.status) for o in r.outcomes] == [("c.txt", "done"), ("a.txt", "failed")]
+    assert "用完 Claude 用量" in r.outcomes[1].error
+    _feed(env, "d.txt", b"ddd")
+    assert ingest(c).outcomes == []                  # 算失敗的那次也要等重置,不可接著叫
+
+
+def test_reset_quota_that_fails_at_once_never_counts(env, monkeypatch):
+    """還沒重置、一叫就被擋(沒花到錢):試幾次都不算那份檔的帳。"""
+    c = env["cfg"]
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "limit")
+    _feed(env, "a.txt", b"aaa")
+    for _ in range(5):
+        assert ingest(c).outcomes == []
+        _retry_now(c)
+
+
+def test_usage_limit_printed_as_plain_text_also_pauses(env, monkeypatch):
+    c = env["cfg"]
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "limit")
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT", "plain")
+    _feed(env, "a.txt", b"aaa")
+    r = ingest(c)
+    assert r.outcomes == [] and r.alerts == [] and c.quota_path.exists()
+
+
+@pytest.mark.parametrize("said, hit", [
+    ("You've hit your 5-hour limit · resets 12:30am (Asia/Taipei)", True),
+    ("You've hit your org's monthly spend limit", True),
+    ("You're out of extra usage · resets 3pm", True),
+    ("You're out of usage credits. Run /usage-credits to continue", True),
+    ("API Error: 529 overloaded_error", False),
+])
+def test_usage_limit_wordings(said, hit):
+    """寫法照 Claude Code 2.1.358 程式裡的字串;認不出來的話每份檔各記失敗、三輪後停止重試。"""
+    from wiki_feeder.ingest import _USAGE_LIMIT
+
+    assert bool(_USAGE_LIMIT.search(said)) == hit
+
+
+def test_long_pause_is_reported_every_round_and_survives_sleep(env, monkeypatch):
+    """要停好幾天的:每輪都列(去重成一天一封),那封沒寄成、或是修理先撞到的,也有人知道。筆電睡一晚不可重新起算。"""
+    from wiki_feeder.ingest import QUOTA_ALERT
+
+    c = env["cfg"]
+    now = time.time()
+    c.quota_path.parent.mkdir(parents=True, exist_ok=True)
+    c.quota_path.write_text(json.dumps({"since": now, "retry_at": now + 4 * 86400}))     # 修理先撞到的
+    assert ingest(c).alerts == [QUOTA_ALERT] and ingest(c).alerts == [QUOTA_ALERT]
+
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "limit")
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT_SAID", "You've hit your weekly limit")
+    c.quota_path.write_text(json.dumps({"since": now - 12 * 3600, "retry_at": now - 10 * 3600}))
+    _feed(env, "a.txt", b"aaa")
+    assert ingest(c).alerts == [QUOTA_ALERT]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows 沒有共享鎖、不 deploy")
+def test_ingest_and_convert_yield_to_a_waiting_deploy(env):
+    """一次排進七十份檔:新版要等整批做完(2026-12-31 等了 7 小時)。有 deploy 在等就做完手上那份先收工。"""
+    import fcntl
+
+    from wiki_feeder import ingest as ing
+
+    c = env["cfg"]
+    _feed(env, "a.txt", b"aaa")
+    _feed(env, "b.txt", b"bbb")
+    waiting = open(c.deploy_wait_path, "w")
+    real = ing._one
+
+    def one(*a, **kw):
+        o = real(*a, **kw)
+        fcntl.flock(waiting, fcntl.LOCK_SH)          # 第一份做到一半時 deploy 開始等
+        return o
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(ing, "_one", one)
+        assert [o.status for o in ingest(c).outcomes] == ["done"]
+    (c.icloud_inbox / "c.txt").write_bytes(b"ccc")
+    assert collect(c).ok
+    assert convert(c).done == []                     # 轉寫也讓路(長錄音一份要好幾小時)
+    waiting.close()                                  # deploy 做完或死掉:檔案還在,但鎖放了
+    assert c.deploy_wait_path.exists()
+    assert convert(c).ok
     assert [o.status for o in ingest(c).outcomes] == ["done", "done"]
 
 

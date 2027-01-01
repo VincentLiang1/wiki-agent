@@ -133,6 +133,10 @@ class RepoConfig:
     # 知識庫在雲端同步資料夾裡、朋友堅持照用(使用者 2026-10-27,§5.15):git 的資料放執行狀態目錄(Config.outside_git_dir),
     # 庫裡只留 `.git` 指標檔——同步程式不懂 git 的鎖檔與寫入順序,.git 被同步會壞
     git_outside: bool = False
+    # 庫裡由腳本產生的檔與重產的指令(在庫的根目錄依序執行):rebase 撞到這些檔就重產、不逐行合併(§6.5 第四種)。
+    # 會執行庫裡的腳本,所以預設不開、只在使用者自己的設定指名;朋友的庫遠端內容不可信,絕不從設定檔開
+    generated: tuple[str, ...] = ()
+    regenerate: tuple[tuple[str, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -302,6 +306,16 @@ class Config:
     def deploy_lock_path(self) -> Path:
         # 每次執行全程握共享鎖、deploy 握獨佔鎖;scripts/launchd.py 的 LOCKS 要列同一個檔名
         return self.state_dir / "deploy.lock"
+
+    @property
+    def deploy_wait_path(self) -> Path:
+        # deploy 等鎖時握著它的共享鎖:轉寫、攝入做完手上那一份就收工讓它切換;scripts/launchd.py 的 WAITING 要同名
+        return self.state_dir / "deploy.waiting"
+
+    @property
+    def quota_path(self) -> Path:
+        # Claude 用量上限:第一次撞到的時間、下次再試的時間(ingest.quota_hit)
+        return self.state_dir / "quota_pause.json"
 
     @property
     def ingest_stop_path(self) -> Path:

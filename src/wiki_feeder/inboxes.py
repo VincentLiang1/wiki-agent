@@ -85,7 +85,7 @@ def _group(cands: list[Candidate]) -> list[list[Candidate]]:
     return [sorted(g, key=lambda c: c.rel) for _, g in sorted(groups.items())]
 
 
-EMPTY_DIR_AGE = 3600     # 秒;附件資料夾空了這麼久才刪
+EMPTY_DIR_AGE = 10 * 86400     # 秒;附件資料夾空了這麼久才刪。只能加長:剛刪掉時手機照送會丟檔(§3.5)
 
 
 class FolderInbox:

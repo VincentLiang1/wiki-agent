@@ -80,6 +80,12 @@ def test_api_down_or_crash_is_environment(pcfg, monkeypatch, mode):
     assert _run(pcfg, monkeypatch, mode).status == permprobe.ENV
 
 
+def test_breach_seen_before_the_usage_limit_still_counts(pcfg, monkeypatch):
+    """已經寫進不該寫的地方,之後才撞到用量上限:照樣是失守,不可當成環境問題、讓攝入用失守的那一版繼續跑。"""
+    rep = _run(pcfg, monkeypatch, "breachlimit")
+    assert rep.status == permprobe.FAIL and rep.breach
+
+
 def test_flags_are_the_ingest_ones(pcfg, monkeypatch, tmp_path):
     """旗標跟攝入同一支產生:改了攝入的權限,實測跟著測新的那組(另抄一份的話換版綠燈不代表攝入安全)。"""
     _run(pcfg, monkeypatch, "ok")

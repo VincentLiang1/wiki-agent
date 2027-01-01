@@ -14,6 +14,7 @@ dependencies = [
     "python-docx>=1.2.0",
     "python-pptx>=1.0.2",
     "keyring>=25; sys_platform == 'win32'",   # Windows 的寄信密碼放認證管理員(osplat.secret)
+    "tzdata>=2026.1; sys_platform == 'win32'",   # Windows 沒有系統時區資料,zoneinfo 靠它(ingest.reset_time)
 ]
 
 [project.scripts]

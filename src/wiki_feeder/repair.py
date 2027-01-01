@@ -33,8 +33,8 @@ from typing import Any, Callable
 from . import claude_fda, permprobe
 from .collect import last_net_down, mark_net_down, run_lock
 from .config import Config
-from .ingest import (_API_DOWN, PERMPROBE_HOLD, SETTING_SOURCES, SETTINGS_DENY, STOP_LEFTOVER, IngestError,
-                     unverified_commits)
+from .ingest import (_API_DOWN, _USAGE_LIMIT, PERMPROBE_HOLD, SETTING_SOURCES, SETTINGS_DENY, STOP_LEFTOVER, IngestError,
+                     quota_hit, quota_paused, unverified_commits)
 from .ingest import git as repo_git
 from .i18n import L
 from .inboxes import DENIED_ALL, checked_sentence
@@ -859,15 +859,29 @@ def run_agent(cfg: Config, problems: list[Problem]) -> dict:
     try:
         out = json.loads(r.stdout)
     except ValueError:
+        said = (r.stderr or "") + (r.stdout or "")
+        if _USAGE_LIMIT.search(said):
+            quota_hit(cfg, said)
         return {"error": f"修理的 claude 沒有正常結束(結束碼 {r.returncode}):{(r.stderr or r.stdout)[-800:]}",
-                "api_down": bool(_API_DOWN.search(r.stderr or ""))}
+                "api_down": bool(_API_DOWN.search(r.stderr or "") or _USAGE_LIMIT.search(said))}
     res = out.get("structured_output") if isinstance(out.get("structured_output"), dict) else {}
     res["session_id"] = out.get("session_id", "")
     if out.get("is_error") or not res.get("summary"):
         res.setdefault("error", f"修理的 claude 回報錯誤:{str(out.get('result'))[:800]}")
     # API 過載、連不上(_online 只試得出 TCP 連不連得上):跟攝入一樣算環境問題(ingest._API_DOWN)
-    res["api_down"] = bool(out.get("is_error") and _API_DOWN.search(str(out.get("result", ""))))
+    # 用量上限也是:等重置就好,算成修過的話這個問題 7 天內都只會寄信找人
+    said = str(out.get("result", ""))
+    res["api_down"] = bool(out.get("is_error") and (_API_DOWN.search(said) or _USAGE_LIMIT.search(said)))
+    if out.get("is_error") and _USAGE_LIMIT.search(said):
+        quota_hit(cfg, said)   # 重置前不必每 3 分鐘再叫一次
     return res
+
+
+def _done_so_far(cfg: Config) -> tuple:
+    """修理會動到真資料的地方(隔離區、停住的那幾筆):前後不同就是做過事,不可作廢了事、不說。"""
+    with Ledger(cfg.ledger_path) as led:
+        stopped = tuple(sha for sha, _ in led.stopped_ingests())
+    return tuple(sorted(str(p) for p in cfg.quarantine_dir.rglob("*"))), stopped
 
 
 def tick(cfg: Config, deps: Deps | None = None) -> str:
@@ -972,6 +986,9 @@ def _round(cfg: Config, deps: Deps, now: float) -> str:
         if not fresh:
             return msg
 
+    if quota_paused(cfg):
+        return "Claude 用量上限還沒重置,重置後再修:" + "、".join(p.title for p in fresh)
+
     why, note = clone_ready(cfg)
     if not why and deps.sync:
         ok, out = deps.sync(cfg)
@@ -988,9 +1005,11 @@ def _round(cfg: Config, deps: Deps, now: float) -> str:
         _record(cfg, {**base, "key": p.key, "summary": "(修理中)"})
     head0 = _git(cfg.repair_clone, "rev-parse", "HEAD")
     res: dict = {"clone_note": note} if note else {}
+    data0 = _done_so_far(cfg)
     try:
         res = {**res, **run_agent(cfg, fresh)}
-        if res.get("api_down") and _git(cfg.repair_clone, "rev-parse", "HEAD") == head0:
+        if (res.get("api_down") and _git(cfg.repair_clone, "rev-parse", "HEAD") == head0
+                and _done_so_far(cfg) == data0):
             # 跟斷網一樣:不修、不算次數(否則這個問題 7 天內都只會寄信找人)、不寄信,下一輪再試
             res["void"] = True
             return "修理的 claude 連不上 API,下一輪再試:" + str(res.get("error", ""))[:200]

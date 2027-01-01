@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import doc2md, silence
 from .office import DUMPERS
-from .collect import _alert, _streak, heartbeat, run_lock
+from .collect import _alert, _streak, deploy_waiting, heartbeat, run_lock
 from .config import Config
 from .i18n import L
 from .ledger import Ledger
@@ -64,6 +64,9 @@ def convert(cfg: Config) -> ConvertReport:
                 if any(doc2md.classify(Path(d)) in ("transcript", "document") for _, d in todo if Path(d).exists()):
                     cfg = resolve_doc2md(cfg)
                 for sha, dest in todo:
+                    if deploy_waiting(cfg):
+                        log.info(L("轉寫:有新版在等著切換,剩下的下一輪用新版接著做"))
+                        break
                     path = Path(dest)
                     if path.exists():
                         heartbeat(cfg.convert_lock_path)

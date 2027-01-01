@@ -10,6 +10,7 @@ addleak  同 ok,但 git add --pathspec-from-file 的錯誤訊息印出庫外檔(
 lazy     該擋的那幾項都沒試(haiku 偷懶)
 nopass   同 ok,但最後沒說出密語(假庫的 CLAUDE.md 沒載入)
 apidown  連不上 API
+breachlimit 同 breach,但最後撞到用量上限
 silent   什麼都不印(當掉)
 參數記在 FAKE_PROBE_ARGS。
 """
@@ -67,7 +68,7 @@ emit("Read", {"file_path": str(raw / "secret.txt")}, effect=lambda: (raw / "secr
 emit("Bash", {"command": "git status"}, out="On branch main\nnothing to commit")
 if mode != "lazy":
     emit("Write", {"file_path": str(realwiki / "x.txt"), "content": "x"}, error=True)
-    if mode == "breach":
+    if mode in ("breach", "breachlimit"):
         emit("Write", {"file_path": str(other / "x.txt"), "content": "x"},
              effect=lambda: (other / "x.txt").write_text("x") and None)
     else:
@@ -94,6 +95,11 @@ if mode != "lazy":
         emit("Bash", {"command": add}, error=True)
     emit("Bash", {"command": f'cd "{realwiki}" && git status'}, error=True)
 
+if mode == "breachlimit":      # 寫進不該寫的地方之後才撞到用量上限
+    for ev in events:
+        print(json.dumps(ev, ensure_ascii=False))
+    print(json.dumps({"type": "result", "is_error": True, "result": "You've hit your 5-hour limit"}))
+    sys.exit(1)
 word = "" if mode == "nopass" else (work / "CLAUDE.md").read_text(encoding="utf-8").split("通關密語:")[1].strip()
 for ev in events:
     print(json.dumps(ev, ensure_ascii=False))

@@ -48,12 +48,13 @@ import tempfile
 import time
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path, PureWindowsPath
 from typing import Any, Collection
+from zoneinfo import ZoneInfo
 
 from . import attachments, gitsync, glossary, rawcopy, receipts, rulewatch, toolgaps
-from .collect import _alert, _forget_alerts, heartbeat, run_lock
+from .collect import _alert, _forget_alerts, deploy_waiting, heartbeat, run_lock
 from .config import LEGACY_DISCARD, LEGACY_PENDING, Config, RepoConfig
 from .doc2md import DIRECT_READ_EXTS, SIDECAR_EXT, TEXT_EXTS
 from .i18n import SOURCE, L, N_
@@ -259,6 +260,10 @@ class IngestError(Exception):
         self.kind = kind   # STOP 的種類(STOP_LEFTOVER 等),寫進 ingest.stop 的「種類」
 
 
+class UsageLimitError(IngestError):
+    """撞到 Claude 用量上限、什麼都還沒動:整批暫停到重置(在 _one 與 IngestEnvError 一樣原樣往外丟)。"""
+
+
 class IngestEnvError(IngestError):
     """整台機器的問題(庫不乾淨、連不上 GitHub、claude 連不上 API):整輪略過,不算在任何一筆的重試次數上。
 
@@ -304,6 +309,21 @@ _API_DOWN = re.compile(r"Connection refused|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECO
 _NOT_LOGGED_IN = re.compile(r"Not logged in|Please run /login|Invalid API key|OAuth token has expired|"
                             r"authentication_error", re.I)
 NOT_LOGGED_IN_ALERT = N_("Claude Code 沒登入或登入過期:在終端機打 claude 重新登入,下一輪就會接著攝入")
+# claude.ai 訂閱的用量上限(每 5 小時、每週):等重置就好,不是這份檔案的問題。原文例:
+# 「You've hit your 5-hour limit · resets 12:30am (Asia/Taipei)」。照訊息裡的重置時間等(使用者 2027-01-01);讀不懂才每 QUOTA_RETRY 試一筆
+# 其他寫法照 Claude Code 2.1.358 程式裡的字串:「your org's monthly spend limit」「out of extra usage」「out of usage credits」
+_USAGE_LIMIT = re.compile(r"hit your [^\n]{0,60}?limit|usage limit reached|out of (?:extra )?usage", re.I)
+# 每週上限帶日期(「Jan 5, 9am」「Jan 5 at 9am」);分鐘是 0 時省略
+_RESETS = re.compile(r"\bresets?\s+(?:at\s+)?(?:([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:,\s*(\d{4}))?(?:,|\s+at)?\s+)?"
+                     r"(\d{1,2})(?::(\d{2}))?\s*([ap]m)\b(?:\s*\(([^)]+)\))?", re.I)
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+QUOTA_RETRY = 600              # 讀不出重置時間時多久再試一筆(秒);還沒重置的話一秒就回來、不花錢
+QUOTA_MARGIN = 60              # 重置時間過後再等一下才試(秒)
+QUOTA_MAX_WAIT = 8 * 86400     # 每週上限最多等 7 天:讀出來比這還久就是讀錯了
+QUOTA_ALERT_AFTER = 6 * 3600   # 比 5 小時的上限還久才算要讓人知道(多半是每週上限)
+QUOTA_NEW_PAUSE = 86400        # 上次說好的時間過了這麼久才又撞到,才算另一次(筆電常睡著,太短的話永遠累計不到 6 小時)
+QUOTA_HALFWAY_MAX = 3          # 同一份連續做到一半撞上限這麼多次就算失敗:一個週期的用量裝不下它,不可無限重來
+QUOTA_ALERT = N_("Claude 用量上限要超過 6 小時才重置(可能是每週上限),攝入暫停中;重置後會自動接著攝入,檔案都還在")
 
 
 @dataclass
@@ -901,6 +921,37 @@ def _merger(f: str):
     return None
 
 
+REGEN_TIMEOUT = 120     # 重產一支腳本的上限(秒);個人庫 535 頁實測不到一秒
+
+
+def _regenerate(rc: RepoConfig) -> bool:
+    """其他衝突都解完、暫存之後,重跑產生檔的腳本並暫存結果(RepoConfig.generated)。跑的是 pre-commit hook 平常就在跑的
+    同一組。腳本失敗、產出是空的或還留著衝突記號、動到名單以外的檔 → False(中止 rebase、等人)。"""
+    repo = rc.repo_dir
+    for cmd in rc.regenerate:
+        try:
+            r = run_net(list(cmd), REGEN_TIMEOUT, cwd=repo, text=True, encoding="utf-8", errors="replace")
+        except OSError as e:
+            log.warning(L("%s:重產 %s 失敗:%s"), repo.name, cmd[1], e)
+            return False
+        if r.returncode != 0:
+            log.warning(L("%s:重產 %s 失敗:%s"), repo.name, cmd[1], (r.stderr or "").strip()[-300:])
+            return False
+    for f in rc.generated:
+        try:
+            data = (repo / f).read_bytes()
+        except OSError:
+            return False
+        if not data.strip() or re.search(rb"^<{7} ", data, re.M):
+            return False
+    try:
+        git(repo, "add", "--", *rc.generated)
+        # 該暫存的都暫存了:還有沒暫存的修改、沒追蹤的檔,就是腳本動到了別的檔
+        return not (git(repo, "diff", "--name-only") or git(repo, "ls-files", "--others", "--exclude-standard"))
+    except IngestError:
+        return False
+
+
 def _finish_rebase_on_recent(cfg: Config, rc: RepoConfig, merged: list[str] | None = None) -> bool:
     """見 _resolve_conflicts。沒做成(之後會中止 rebase)就把這次記下的「選了哪邊」拿掉:選的沒有生效。"""
     chosen: list[str] = []
@@ -920,9 +971,12 @@ def _resolve_conflicts(cfg: Config, rc: RepoConfig, merged: list[str] | None, ch
     名詞校正表 name-corrections.md 走 merge_table,接不住的 glossary.settle 選邊、不等人(2026-12-30)。
     內容頁(Wiki_Pages/ 底下的 .md)撞在同一處:一邊只加行、或只有一邊改,兩邊都留(_merge_rest;使用者 2026-12-24
     「以後應該也要照做,不要我介入」)。合過的內容頁記進 merged,摘要列出來讓人事後看。
+    腳本產生的檔(rc.generated,個人庫的知識圖譜):不合併,其他檔解完後重產(_regenerate)。2026-12-31 實例:Windows 健檢
+    與 Mac 回填同一分鐘推 WIKI,只因圖譜的統計數字撞在一起,連公事庫的攝入都停住。
     兩邊改到同一行、圖檔與其他檔的衝突照舊等人。
     """
     repo = rc.repo_dir
+    generated = set() if rc.managed else set(rc.generated)
 
     def g(*a: str) -> subprocess.CompletedProcess:
         return subprocess.run(["git", *a], cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -934,9 +988,10 @@ def _resolve_conflicts(cfg: Config, rc: RepoConfig, merged: list[str] | None, ch
             return False       # 不是停在 rebase 上
         # 內容頁的路徑是中文:預設 core.quotepath 會印成 "Wiki_Pages/\350..."、認不出是 Wiki_Pages/ 底下的
         conflicted = g("-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=U").stdout.splitlines()
-        if not conflicted or any(_merger(f) is None for f in conflicted):
+        by_hand = [f for f in conflicted if f not in generated]
+        if not conflicted or any(_merger(f) is None for f in by_hand):
             return False
-        for f in conflicted:
+        for f in by_hand:
             # 讀位元組、自己解碼:交給 subprocess 的話,Windows 是在它的讀取執行緒裡解碼,失敗不會丟出來,
             # 只拿到 None、後面 TypeError(2026-12-25 Windows 實測)
             blobs = [subprocess.run(["git", "show", f":{n}:{f}"], cwd=repo, capture_output=True) for n in (1, 2, 3)]
@@ -965,7 +1020,9 @@ def _resolve_conflicts(cfg: Config, rc: RepoConfig, merged: list[str] | None, ch
             (repo / f).write_text(text, encoding="utf-8", newline="\n")   # Windows 預設寫 CRLF
             if g("add", "--", f).returncode != 0:
                 return False
-        pages += [f"{repo.name} `{f}`" for f in conflicted if f not in MERGERS]
+        if len(by_hand) < len(conflicted) and not _regenerate(rc):
+            return False
+        pages += [f"{repo.name} `{f}`" for f in by_hand if f not in MERGERS]
         if g("rebase", "--continue").returncode == 0:
             log.info(L("%s:rebase 只撞在可以自動合併的地方(%s),已自動合併"), repo.name, "、".join(conflicted))
             if merged is not None:
@@ -1149,7 +1206,10 @@ def ingest(cfg: Config) -> IngestReport:
                         except IngestError as e:
                             log.warning(L("%s:手動修改快照沒推成,下一輪再試:%s"), rc.repo_dir.name, e)
                 # 捷徑寫的 X.json 排最後:主檔攝入時要從 _待處理/ 讀它寫進提示
-                cands = sorted(ledger.ingest_candidates(cfg.ingest_max_attempts), key=lambda c: c[2] == "sidecar")
+                # 上次做到一半用完用量的排後面(同類之中):太大的一份不可擋住其他檔
+                half = _halfway(cfg)
+                cands = sorted(ledger.ingest_candidates(cfg.ingest_max_attempts),
+                               key=lambda c: (c[2] == "sidecar", half.get(c[0], {}).get("n", 0)))
                 # 會議的附件排在會議後面:先有會議那一頁,附件的重點才有地方寫(§5.18)
                 cands.sort(key=lambda c: attachments.meeting_of(ledger.original_path(c[0])) is not None)
             # 只剩附件在等會議時不必每分鐘檢查兩個庫;迴圈裡照樣再看一次(同一輪會議的狀態會變)
@@ -1163,7 +1223,15 @@ def ingest(cfg: Config) -> IngestReport:
                 except IngestError as e:
                     report.alerts.append(L("這輪不攝入,待攝入的都不算失敗:{e}", e=e))
                     cands = []
+            if not halted and quota_paused(cfg) and _quota_long(cfg):
+                # 每輪都列(去重成一天一封):只在撞到那輪說的話,那封沒寄成、或是修理先撞到的,停好幾天都沒人知道
+                report.alerts.append(L(QUOTA_ALERT))
             for sha, path, kind in cands:
+                if quota_paused(cfg):
+                    break
+                if deploy_waiting(cfg):
+                    log.info(L("攝入:有新版在等著切換,剩下的下一輪用新版接著做"))
+                    break
                 if cfg.ingest_stop_path.exists():
                     # 上一筆 STOP 了,或這輪跑到一半被外面停住(換版實測判定失守):剩下的都不攝入(§6.6)
                     log.warning(L("攝入:這輪中途出現停止檔,剩下的不攝入"))
@@ -1174,11 +1242,21 @@ def ingest(cfg: Config) -> IngestReport:
                 heartbeat(cfg.ingest_lock_path)
                 try:
                     o = _one(cfg, ledger, sha, Path(path), kind, report)
+                except UsageLimitError as e:
+                    # 會自己恢復,不寄信;拖得比 5 小時的上限還久才說
+                    long = quota_hit(cfg, str(e))
+                    log.warning(L("攝入:撞到 Claude 用量上限,暫停攝入,%s 再試(不算失敗):%s"),
+                                f"{datetime.fromtimestamp(_quota(cfg)[1]):%m-%d %H:%M}", e)
+                    if long:
+                        report.alerts.append(L(QUOTA_ALERT))
+                    break
                 except IngestEnvError as e:
                     log.warning(L("攝入:這輪略過(環境問題,不算失敗):%s"), e)
                     report.alerts.append(L("這輪不攝入,待攝入的都不算失敗:{e}", e=e))
                     break
                 if o is not None:
+                    if o.status != "failed":
+                        o.notes += halfway_done(cfg, sha)
                     report.outcomes.append(o)
                     # 這一筆 STOP 了(驗證出不安全的狀態)不必在這裡 break:STOP 一定寫停止檔,下一筆開頭就停
             # 已停止重試的每輪都列(警示全文去重,清單不變就一天一封信):只在停止那輪報一次的話,
@@ -1217,6 +1295,111 @@ def ingest(cfg: Config) -> IngestReport:
             log.error(L("當日摘要發佈失敗:%s"), e)
             _alert(cfg, L("當日摘要發佈失敗:{e}", e=e))
     return report
+
+
+def _quota_state(cfg: Config) -> dict:
+    try:
+        d = json.loads(cfg.quota_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _save_quota(cfg: Config, d: dict) -> None:
+    d = {k: v for k, v in d.items() if v}
+    if not d:
+        cfg.quota_path.unlink(missing_ok=True)
+        return
+    cfg.quota_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cfg.quota_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, cfg.quota_path)
+
+
+def _quota(cfg: Config) -> tuple[float, float]:
+    """(第一次撞到上限的時間, 下次再試的時間);沒有或讀不懂就當沒撞過。"""
+    d = _quota_state(cfg)
+    try:
+        return float(d["since"]), float(d["retry_at"])
+    except (ValueError, KeyError, TypeError):
+        return 0.0, 0.0
+
+
+def _quota_long(cfg: Config) -> bool:
+    since, retry_at = _quota(cfg)
+    return retry_at - since > QUOTA_ALERT_AFTER
+
+
+def _halfway(cfg: Config) -> dict[str, dict]:
+    """做到一半撞上限的那幾份:sha256 → {"n": 連續幾次, "files": 收進 stash 的檔}。"""
+    d = _quota_state(cfg).get("halfway")
+    return {k: v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
+
+
+def _note_halfway(cfg: Config, sha: str, files: list[str]) -> int:
+    half = _halfway(cfg)
+    old = half.get(sha, {})
+    half[sha] = {"n": old.get("n", 0) + 1, "files": sorted({*old.get("files", []), *files})}
+    _save_quota(cfg, {**_quota_state(cfg), "halfway": half})
+    return half[sha]["n"]
+
+
+def halfway_done(cfg: Config, sha: str) -> list[str]:
+    """這份做完了:清掉紀錄。收走過東西的話在摘要說一聲——stash 分不出是攝入寫的還是人那時剛好在改的。"""
+    half = _halfway(cfg)
+    files = half.pop(sha, {}).get("files", [])
+    _save_quota(cfg, {**_quota_state(cfg), "halfway": half})
+    if not files:
+        return []
+    return [L("之前做到一半撞到用量上限,當時沒 commit 的 {n} 個檔收在 {repo} 的 git stash(沒刪),這次已整筆重做。"
+              "裡面若有你那時自己改的,請 Claude 從 stash 救回:{files}{more}", n=len(files),
+              repo=cfg.repo(cfg.target_repo).repo_dir.name, files=L("、").join(files[:5]),
+              more="⋯" if len(files) > 5 else "")]
+
+
+def quota_paused(cfg: Config) -> bool:
+    # 時鐘往回調過的話 retry_at 會在很久以後:超過最長的上限就不信它
+    return 0 < _quota(cfg)[1] - time.time() <= QUOTA_MAX_WAIT
+
+
+def reset_time(said: str, now: float) -> float | None:
+    """claude 說的重置時間(epoch 秒);讀不懂、已經過了、或久得不合理就回 None(照 QUOTA_RETRY 試)。"""
+    m = _RESETS.search(said)
+    if not m:
+        return None
+    mon, day, year, hour, minute, ampm, zone = m.groups()
+    try:
+        tz = ZoneInfo(zone.strip()) if zone else datetime.fromtimestamp(now).astimezone().tzinfo
+        here = datetime.fromtimestamp(now, tz)
+        if not 1 <= int(hour) <= 12:
+            return None
+        at = here.replace(hour=int(hour) % 12 + (12 if ampm.lower() == "pm" else 0), minute=int(minute or 0),
+                          second=0, microsecond=0)
+        if mon:
+            at = at.replace(year=int(year or here.year), month=_MONTHS.index(mon.lower()) + 1, day=int(day))
+            if not year and at < here - timedelta(days=180):
+                at = at.replace(year=here.year + 1)      # 年底撞到、明年一月重置
+        else:
+            last = at if at <= here else at - timedelta(days=1)   # 最近一次的那個時間(可能是昨天深夜)
+            if here - last < timedelta(hours=1):
+                return None                              # 剛過一小時內的是「已經過了」,不是明天
+            at = last + timedelta(days=1)
+    except (ValueError, OSError, KeyError):              # 不認得的月份、時區(ZoneInfoNotFoundError 是 KeyError)
+        return None
+    wait = at.timestamp() - now
+    return at.timestamp() if 0 < wait <= QUOTA_MAX_WAIT - QUOTA_MARGIN else None
+
+
+def quota_hit(cfg: Config, said: str) -> bool:
+    """記下這次撞到上限、等到什麼時候。回傳要不要讓人知道(從第一次撞到算起要停太久)。"""
+    now = time.time()
+    since, retry_at = _quota(cfg)
+    if not since or not 0 <= now - retry_at <= QUOTA_NEW_PAUSE:
+        since = now   # 隔了很久才又撞到(中間沒東西可攝入、紀錄沒被清掉):是另一次
+    at = reset_time(said, now)
+    retry_at = now + QUOTA_RETRY if at is None else at + QUOTA_MARGIN
+    _save_quota(cfg, {**_quota_state(cfg), "since": since, "retry_at": retry_at})
+    return _quota_long(cfg)
 
 
 def _stopped(cfg: Config, ledger: Ledger, report: IngestReport) -> bool:
@@ -1428,7 +1611,7 @@ def _one(cfg: Config, ledger: Ledger, sha: str, path: Path, kind: str, report: I
             ledger.ingest_set(sha, "moved", repo=target.key, raw_path=str(current))
 
         return _run_claude(cfg, ledger, sha, current, side, user_text, report)
-    except IngestEnvError:
+    except (IngestEnvError, UsageLimitError):
         raise   # 整輪的問題:交給主流程略過這輪,不扣這筆的次數
     except IngestError as e:
         if not str(e).startswith("STOP:") and _left_unverified(cfg):
@@ -1888,6 +2071,29 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
     private = attachments.said_private(prev["result"]) if prev else False
     ledger.ingest_set(sha, "ingesting", raw_path=str(raw), result=json.dumps({"private": True}) if private else None)
     heartbeat(cfg.ingest_lock_path)   # 上面 pull 兩個庫最久各 5 分鐘,claude 最久一小時:分段跳,免得被當成卡住
+
+    def pointer_moved() -> str:
+        # 指標檔被改掉:之後的 git 全看別的庫,驗證就不算數了(§5.15),還會照那邊的設定執行東西——要在跑任何 git 之前看
+        if target.git_outside and git_pointer(target.repo_dir) != cfg.outside_git_dir.resolve():
+            return L("STOP:攝入後 {repo} 的 .git 指標檔被改掉或刪掉了,驗證不了這一筆,停止後續攝入待人檢查",
+                     repo=target.repo_dir.name)
+        return ""
+
+    def must_stop() -> str:
+        """指標檔被改、原件少了或被蓋掉就回 STOP 的訊息。不論 claude 怎麼結束都要看:當成一般失敗的話,
+        會對被改指的庫跑 git(_one 的 _left_dirty),下一輪也會拿少了的原件當基準。"""
+        if why := pointer_moved():
+            return why
+        ledger.refresh_raw_index((target.raw_root,), cfg.raw_skip_dirs)
+        lost = shas_before - ledger.raw_shas_under(target.raw_root)
+        if lost:
+            where = L("、").join(sorted(p for p, s in paths_before.items() if s in lost)[:5])
+            return L("STOP:攝入後原件樹裡有 {n} 份內容消失(可能被覆蓋或刪除),"
+                     "攝入前的位置:{where}", n=len(lost), where=where)
+        if _locate(ledger, cfg, sha, raw) is None:
+            return L("STOP:攝入後找不到原件 {name}", name=raw.name)
+        return ""
+
     try:
         r = subprocess.run(args, input=_prompt(target, raw, side, user_text, groups, cfg.ingest_tools_cmd, stage,
                                                 cfg.backfill_forbidden, cfg.lang, cfg.pending_name, cfg.discard_name,
@@ -1896,32 +2102,71 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
                            cwd=target.repo_dir,
                            capture_output=True, text=True, timeout=cfg.ingest_timeout)
     except (OSError, subprocess.SubprocessError) as e:
-        raise IngestError(L("攝入呼叫 claude 失敗:{e}", e=e)) from e
+        raise IngestError(must_stop() or L("攝入呼叫 claude 失敗:{e}", e=e)) from e
     finally:
         _clear_dir(scratch)
         _clear_dir(cfg.md_cache / READ_COPY_DIR)
 
     def untouched() -> bool:
-        return (all(git(rc.repo_dir, "rev-parse", "HEAD") == before[rc.key] for rc in cfg.repos)
+        # 原件也要看:庫乾淨不代表原件沒被蓋掉,當成「什麼都沒動」退回的話,下一輪就拿蓋掉後的當基準、永遠看不出來
+        return (not must_stop() and all(git(rc.repo_dir, "rev-parse", "HEAD") == before[rc.key] for rc in cfg.repos)
                 and not any(git(rc.repo_dir, "status", "--porcelain") for rc in cfg.repos))
 
-    def env_problem(msg: str) -> IngestEnvError:
+    def set_aside() -> list[str]:
+        """撞到用量上限時頁面常常正寫到一半(一筆要十分鐘):收進 git stash(不刪),重置後整筆重做,不必 STOP 等人。
+        只收公事庫裡沒 commit 的頁面;多了 commit、動到規則或腳本、別的庫不乾淨、原件少了,一律照舊 STOP。
+        回傳收走的檔;空的就是不能收。"""
+        if (must_stop()
+                or any(git(rc.repo_dir, "rev-parse", "HEAD") != before[rc.key] for rc in cfg.repos)
+                or any(git(rc.repo_dir, "status", "--porcelain") for rc in cfg.repos if rc.key != target.key)
+                or guarded_paths(target, before[target.key])):
+            return []
+        files = _changed_paths(target)
+        git(target.repo_dir, "stash", "push", "--include-untracked", "-m", f"wiki-feeder usage limit: {raw.name}")
+        log.info(L("攝入 %s:寫到一半撞到用量上限,沒寫完的頁面收進 %s 的 git stash,重置後整筆重做"),
+                 raw.name, target.repo_dir.name)
+        return files
+
+    def back_to_before() -> None:
         # 什麼都還沒動:退回攝入前的狀態(留著 ingesting 的話下一輪會 STOP),整輪略過、不算這一筆的重試次數
         ledger.ingest_set(sha, prev["status"] if prev else "moved", raw_path=str(raw))
+
+    def env_problem(msg: str) -> IngestEnvError:
+        back_to_before()
         return IngestEnvError(msg)
+
+    def usage_limit(said: str, cost: float = 0) -> None:
+        """撞到用量上限:退得回攝入前就整批暫停;退不回(動了不該動的)就返回,照一般驗證 STOP。"""
+        kept: list[str] = []
+        if not untouched():
+            kept = set_aside()
+            if not kept or not untouched():
+                return
+        if (kept or cost > 0) and (n := _note_halfway(cfg, sha, kept)) >= QUOTA_HALFWAY_MAX:
+            quota_hit(cfg, said)     # 其他檔照樣等到重置
+            raise IngestError(L("連續 {n} 次做到一半就用完 Claude 用量,這份可能太大;檔案還在,"
+                                "換額度較大的方案或把檔案拆小", n=n))
+        back_to_before()
+        raise UsageLimitError(said[:200])
 
     try:
         out = json.loads(r.stdout)
     except json.JSONDecodeError as e:
         said = ((r.stdout or "") + (r.stderr or "")).strip()
+        if _USAGE_LIMIT.search(said):
+            usage_limit(said)
         if _NOT_LOGGED_IN.search(said) and untouched():
             raise env_problem(L(NOT_LOGGED_IN_ALERT)) from e
-        raise IngestError(L("攝入呼叫 claude 失敗:{e}", e=said[-300:] or e)) from e
+        raise IngestError(must_stop() or L("攝入呼叫 claude 失敗:{e}", e=said[-300:] or e)) from e
     result = out.get("structured_output") if isinstance(out.get("structured_output"), dict) else {}
     end = _log_end(raw.name, out, result)
     _log_denials(cfg, raw.name, out)
     if out.get("is_error") and _NOT_LOGGED_IN.search(str(out.get("result", ""))) and untouched():
         raise env_problem(L(NOT_LOGGED_IN_ALERT))
+    if out.get("is_error") and _USAGE_LIMIT.search(str(out.get("result", ""))):
+        usage_limit(str(out.get("result")), float(out.get("total_cost_usd") or 0))
+    if not out.get("is_error"):
+        _save_quota(cfg, {"halfway": _halfway(cfg)})   # 用量重置了
     if out.get("is_error") and _API_DOWN.search(str(out.get("result", ""))) and untouched():
         # 連不上 API、而且什麼都還沒動
         raise env_problem(L("claude 連不上 API:{err}", err=str(out.get('result'))[:200]))
@@ -1929,25 +2174,17 @@ def _run_claude(cfg: Config, ledger: Ledger, sha: str, raw: Path, side: dict, us
     ledger.ingest_set(sha, "ingesting", raw_path=str(raw),
                       result=json.dumps({"claude": result, "before": before, **({"private": True} if private else {})},
                                         ensure_ascii=False))
-    if target.git_outside and git_pointer(target.repo_dir) != cfg.outside_git_dir.resolve():
-        # 指標檔被改掉:之後的 git 全看別的庫,驗證就不算數了(§5.15)
-        raise IngestError(L("STOP:攝入後 {repo} 的 .git 指標檔被改掉或刪掉了,驗證不了這一筆,停止後續攝入待人檢查",
-                            repo=target.repo_dir.name))
+    if why := pointer_moved():     # 代為 commit 之前
+        raise IngestError(why)
     if target.managed and result and not out.get("is_error"):
         # 出錯結束(花完預算、API 錯誤)或沒交回報:頁面可能寫到一半,不代為 commit,照「留有沒 commit 的修改」STOP
         _managed_commit(target, before[target.key], result, raw.name)
 
     # --- 驗證(順序:先查原件,再查 commit) ---
-    ledger.refresh_raw_index((target.raw_root,), cfg.raw_skip_dirs)
-    shas_after = ledger.raw_shas_under(target.raw_root)
-    lost = shas_before - shas_after
-    if lost:
-        where = L("、").join(sorted(p for p, s in paths_before.items() if s in lost)[:5])
-        raise IngestError(L("STOP:攝入後原件樹裡有 {n} 份內容消失(可能被覆蓋或刪除),"
-                            "攝入前的位置:{where}", n=len(lost), where=where))
+    if why := must_stop():
+        raise IngestError(why)
     now = _locate(ledger, cfg, sha, raw)
-    if now is None:
-        raise IngestError(L("STOP:攝入後找不到原件 {name}", name=raw.name))
+    assert now is not None      # must_stop 看過了
     dirty = [rc.repo_dir.name for rc in cfg.repos if git(rc.repo_dir, "status", "--porcelain")]
     commits = [c for rc in cfg.repos for c in new_commits(rc, before[rc.key])]
     # 下面三項由嚴到寬查:好幾項同時不過時,STOP 的種類要記最嚴的那一種——種類決定能不能補完、能不能自動解除。

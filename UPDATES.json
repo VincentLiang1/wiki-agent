@@ -1,5 +1,13 @@
 [
  {
+  "source": "ba0496c",
+  "date": "2027-01-01",
+  "needs_human": false,
+  "zh-Hant": "- 遇到 Claude 用量上限時,Wiki Agent 會先暫停,等用量重置後自動接著處理。之前每份檔案試三次就不再重試,要自己救回來;現在不算失敗,檔案都還在\n- 如果要等超過 6 小時(多半是每週上限),會提醒你一次\n- 會議附件的空資料夾改成 10 天後才清掉,附件晚幾天才到也沒問題\n- 不必做任何事;有開自動更新的會自己更新",
+  "zh-Hans": "- 遇到 Claude 用量上限时,Wiki Agent 会先暂停,等用量重置后自动接着处理。之前每份文件试三次就不再重试,要自己救回来;现在不算失败,文件都还在\n- 如果要等超过 6 小时(多半是每周上限),会提醒你一次\n- 会议附件的空文件夹改成 10 天后才清掉,附件晚几天才到也没问题\n- 不必做任何事;有开自动更新的会自己更新",
+  "en": "- When you hit your Claude usage limit, Wiki Agent now pauses and carries on by itself after the limit resets. Before, it gave up on a file after three tries and you had to recover it yourself; now it doesn't count as a failure and your files stay put\n- If the wait is longer than 6 hours (usually the weekly limit), it lets you know once\n- Empty folders for meeting attachments are now kept for 10 days before being cleaned up, so attachments that arrive a few days late are fine\n- Nothing for you to do; with automatic updates on, it updates itself"
+ },
+ {
   "source": "069fee8",
   "date": "2026-12-31",
   "needs_human": false,

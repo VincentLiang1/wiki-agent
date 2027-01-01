@@ -598,6 +598,58 @@ def test_repair_runs_in_the_clone(env, dev, monkeypatch):
     assert seen == [c.repair_clone] * 3
 
 
+def test_repair_that_hits_the_usage_limit_is_void(env, dev, monkeypatch):
+    """修理的 claude 自己撞到用量上限:等重置就好,跟連不上 API 一樣作廢、不算修過。"""
+    import subprocess
+
+    c = replace(env["cfg"], repair_repo=dev)
+    out = {"is_error": True, "result": "You've hit your 5-hour limit · resets 12:30am (Asia/Taipei)"}
+    monkeypatch.setattr(repair, "run_net",
+                        lambda cmd, timeout, **kw: subprocess.CompletedProcess(cmd, 0, json.dumps(out), ""))
+    assert repair.run_agent(c, [repair.Problem("stop", "k", "t", "d")])["api_down"]
+    assert c.quota_path.exists()                   # 攝入跟之後的修理也一起等
+
+
+def test_repair_that_did_something_before_the_limit_is_not_void(env, dev, monkeypatch):
+    """搬走檔、補完那筆之後才撞到上限:不可作廢了事,使用者要知道動過什麼。"""
+    c = replace(env["cfg"], repair_repo=dev)
+    _stop_with_leftover(env, monkeypatch)
+    calls = Calls()
+
+    def fix(cfg):
+        quarantine(cfg, "暫存.txt")
+        finish_stopped(cfg, "s.txt")
+    monkeypatch.setattr(repair, "run_agent", _agent(calls, fix, api_down=True, error="You've hit your 5-hour limit"))
+    repair.tick(c, _deps(c, calls))
+    assert len(calls.mail) == 1
+
+
+def test_repair_limit_printed_as_plain_text_is_void_too(env, dev, monkeypatch):
+    import subprocess
+
+    c = replace(env["cfg"], repair_repo=dev)
+    monkeypatch.setattr(repair, "run_net",
+                        lambda cmd, timeout, **kw: subprocess.CompletedProcess(cmd, 1, "", "You've hit your 5-hour limit"))
+    assert repair.run_agent(c, [repair.Problem("stop", "k", "t", "d")])["api_down"]
+    assert c.quota_path.exists()
+
+
+def test_no_repair_until_the_usage_limit_resets(env, dev, monkeypatch):
+    """重置前不叫修理的 claude(每 3 分鐘白叫一次)、不記次數、不寄信;重置後照常修。"""
+    import time
+
+    c = replace(env["cfg"], repair_repo=dev)
+    _weird_stop(c)
+    calls = Calls()
+    monkeypatch.setattr(repair, "run_agent", _agent(calls))
+    c.quota_path.write_text(json.dumps({"since": time.time(), "retry_at": time.time() + 3000}))
+    assert "用量上限" in repair.tick(c, _deps(c, calls))
+    assert not calls.agent and not calls.mail
+    c.quota_path.write_text(json.dumps({"since": time.time(), "retry_at": time.time() - 1}))
+    repair.tick(c, _deps(c, calls))
+    assert len(calls.agent) == 1
+
+
 def test_resource_problem_is_reported_not_fixed(env, dev, monkeypatch):
     c = replace(env["cfg"], repair_repo=dev, resource_cpu_ticks=1)
     hog = [{"pid": 4242, "ppid": 1, "cpu": 99.0, "rss": 1, "etime": "02:00:00", "comm": "/usr/bin/yes"}]

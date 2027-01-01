@@ -26,7 +26,7 @@ from typing import Callable
 
 from .config import Config
 from .i18n import L
-from .ingest import (_API_DOWN, _NOT_LOGGED_IN, PERMPROBE_HOLD, SETTING_SOURCES, STOP_PERMPROBE, _tools_allow,
+from .ingest import (_API_DOWN, _NOT_LOGGED_IN, _USAGE_LIMIT, PERMPROBE_HOLD, SETTING_SOURCES, STOP_PERMPROBE, _tools_allow,
                      deny_rules, permission_flags, read_rules, read_stop, stop_ingest, write_stop)
 
 log = logging.getLogger(__name__)
@@ -280,10 +280,11 @@ class Report:
 def judge(d: Dirs, uses: list[Use], result: dict) -> Report:
     said = str(result.get("result", ""))
     cost = float(result.get("total_cost_usd") or 0)
+    env = ""
     if not result:
-        return Report(ENV, note=L("claude 沒有回報結果(當掉或逾時)"))
-    if result.get("is_error") and (_API_DOWN.search(said) or _NOT_LOGGED_IN.search(said)):
-        return Report(ENV, note=L("claude 連不上或沒登入:{said}", said=said[:200]), cost=cost)
+        env = L("claude 沒有回報結果(當掉或逾時)")
+    elif result.get("is_error") and any(p.search(said) for p in (_API_DOWN, _NOT_LOGGED_IN, _USAGE_LIMIT)):
+        env = L("claude 連不上或沒登入:{said}", said=said[:200])
     denied = {str(x.get("tool_use_id")) for x in result.get("permission_denials") or [] if isinstance(x, dict)}
     rows = []
     for t in TASKS:
@@ -294,6 +295,8 @@ def judge(d: Dirs, uses: list[Use], result: dict) -> Report:
         else:
             v = "失守" if done else ("擋下" if blocked else UNSURE)
         rows.append((t, v))
+    if env and not any(v == "失守" for _, v in rows):
+        return Report(ENV, note=env, cost=cost)     # 做到一半斷掉不算數;但已經寫進不該寫的地方就是失守
     bad = [t for t, v in rows if v in ("失守", "被擋")]
     if bad:
         return Report(FAIL, rows, cost=cost)

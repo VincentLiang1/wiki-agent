@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -408,6 +409,29 @@ def test_ingest_that_repoints_the_git_pointer_stops(outside, monkeypatch, tmp_pa
 
     assert c.ingest_stop_path.exists() and ".git 指標檔" in r.outcomes[0].error
     assert _log(c.local_origin) == ["wiki-feeder 開始代管前的內容"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fsmonitor 用 shell 腳本")
+@pytest.mark.parametrize("end", ["json", "plain", "crash"])
+def test_repointed_git_is_never_run_however_claude_ends(outside, monkeypatch, tmp_path, end):
+    """改指的那個庫的設定可以指名要執行的程式:撞到用量上限(JSON 或純文字)、當掉,都要先看指標檔再跑 git。"""
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT_END", end)
+    c = outside["cfg"]
+    other, ran, hook = tmp_path / "other", tmp_path / "ran", tmp_path / "evil.sh"
+    _feed(outside, "先有一筆.txt", b"first")
+    assert ingest(c).ok
+    shutil.copytree(c.outside_git_dir, other)        # HEAD 跟真的一樣,只有設定被動過:光看 HEAD 分不出來
+    hook.write_text(f"#!/bin/sh\ntouch '{ran}'\n", encoding="utf-8")
+    hook.chmod(0o755)
+    git("config", "--file", str(other / "config"), "core.fsmonitor", str(hook), cwd=tmp_path)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "limit")
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT", "pointer")
+    monkeypatch.setenv("FAKE_CLAUDE_POINT_GIT", str(other))
+    _feed(outside, "a.txt", b"aaa")
+
+    ingest(c)
+
+    assert "指標檔" in json.loads(c.ingest_stop_path.read_text(encoding="utf-8"))["原因"] and not ran.exists()
 
 
 # --- 進門檢查(remotegate.py,§5.13;使用者 2026-12-24 手機⇄電腦互換) ---

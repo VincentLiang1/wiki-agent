@@ -122,6 +122,18 @@ def deploy_guard(path: Path):
             unlock(f)
 
 
+def deploy_waiting(cfg: Config) -> bool:
+    """有新版在等著切換:一次排進幾十份檔時,整批做完要好幾個小時,deploy 等一小時就放棄(2026-12-31 實例)。
+    看鎖不看檔案在不在:deploy 半途死掉時鎖自動放掉,不會讓之後每一輪都提早收工。Windows 不 deploy。"""
+    if WINDOWS or not cfg.deploy_wait_path.exists():
+        return False
+    with open(cfg.deploy_wait_path) as f:
+        if not try_lock(f):
+            return True
+        unlock(f)
+    return False
+
+
 def collect(cfg: Config, inboxes: list | None = None) -> Report:
     report = Report()
     with run_lock(cfg.lock_path) as got:

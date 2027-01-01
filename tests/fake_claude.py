@@ -10,6 +10,9 @@ skip      判斷不該攝入:不建頁、不 commit,回報 decision=skipped
 backfill_only  只在個人 WIKI commit、沒動公事庫
 backfill  正常攝入,又在個人 WIKI commit(攝入不准碰 WIKI)
 apidown   連不上 API:什麼都不做,回報 is_error(真實訊息照抄 2026-10-05 斷網那次)
+limit     撞到用量上限:什麼都沒做就回報 is_error;FAKE_CLAUDE_LIMIT_SAID 換訊息(預設不寫重置時間,免得結果看幾點跑);FAKE_CLAUDE_LIMIT 先留下:
+          page 寫到一半的新頁＋改到一半的 index.md、rules 改到一半的 CLAUDE.md、commit 已經 commit 一頁又留下暫存檔、
+          raw 寫到一半的新頁＋原件被刪
 halfway   寫了一頁還沒 commit 就死掉(逾時、被 unstick 砍掉):不印 JSON
 loggedout 沒登入:stdout 什麼都沒有、stderr 印真的 claude 的那句(2026-10-20 實測)
 loggedout_json  沒登入,但照 --output-format json 回報 is_error(真的 claude 兩種都見過)
@@ -91,8 +94,43 @@ if mode == "apidown":
                       "result": "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)"},
                      ensure_ascii=False))
     sys.exit(0)
+if mode == "limit" and os.environ.get("FAKE_CLAUDE_LIMIT_ONLY", src.name) == src.name:   # 只有這份撞到,別份照 ok 做
+    left = os.environ.get("FAKE_CLAUDE_LIMIT", "")
+    if left == "overwrite":     # 庫是乾淨的,只有既有原件被蓋掉
+        (raw_root / "會議與月報" / "既有.txt").write_text("被蓋掉\n", encoding="utf-8")
+    if left == "pointer":
+        (repo / ".git").unlink()
+        (repo / ".git").write_text(f"gitdir: {os.environ['FAKE_CLAUDE_POINT_GIT']}\n", encoding="utf-8")
+        if os.environ.get("FAKE_CLAUDE_LIMIT_END") == "crash":
+            sys.exit(143)
+    if left == "plain" or os.environ.get("FAKE_CLAUDE_LIMIT_END") == "plain":         # 不是 JSON
+        print("You've hit your 5-hour limit", file=sys.stderr)
+        sys.exit(1)
+    if left in ("page", "commit", "raw"):
+        page = repo / "Wiki_Pages" / "會議與月報" / f"{src.stem}.md"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text("# 寫到一半\n", encoding="utf-8")
+    if left == "page":
+        with (repo / "Wiki_Pages" / "index.md").open("a", encoding="utf-8") as fh:
+            fh.write("改到一半\n")
+    if left == "rules":
+        (repo / "CLAUDE.md").write_text("改到一半\n", encoding="utf-8")
+    if left == "commit":
+        git("add", "-A")
+        git("commit", "-q", "-m", "half")
+        (repo / "暫存.txt").write_text("x\n", encoding="utf-8")
+    if left == "raw":
+        src.unlink()
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                      "total_cost_usd": float(os.environ.get("FAKE_CLAUDE_LIMIT_COST", "0")),
+                      "result": os.environ.get("FAKE_CLAUDE_LIMIT_SAID", "You've hit your 5-hour limit")},
+                     ensure_ascii=False))
+    sys.exit(0)
 subpath = os.environ.get("FAKE_CLAUDE_SUBPATH", "")
 scope = os.environ.get("FAKE_CLAUDE_SCOPE", "company")
+if mode == "crash_overwrite":    # 蓋掉既有原件之後當掉
+    (raw_root / "會議與月報" / "既有.txt").write_text("被蓋掉\n", encoding="utf-8")
+    sys.exit(143)
 if mode == "halfway":
     page = repo / "Wiki_Pages" / "會議與月報" / f"{src.stem}.md"
     page.parent.mkdir(parents=True, exist_ok=True)
