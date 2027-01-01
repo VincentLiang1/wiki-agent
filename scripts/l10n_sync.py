@@ -125,8 +125,9 @@ DOC_FIX = {
     "How-Notetaker-Fits-Together.zh-CN.md": {
         "Together.zh-TW.svg": "Together.zh-CN.svg",      # 架構圖(scripts/overview_svg.py 產生)換成簡中那張
         # 「行動」在簡中一律寫「移动」:简体的「行动」是 action(iOS Localizable.xcstrings 同字,2026-12-21)
-        "行动知识库": "移动知识库", "内含行动版": "内含移动版", "手机也有行动版": "手机也有移动版",
-        "你建的定时任务任务": "你建的调度任务",   # 「排程任務」照 iOS 的简中
+        "行动知识库": "移动知识库",
+        "你建的定时任务任务": "你建的定时任务",   # 「排程任務」照 iOS 的简中(2027-01-01 起是「定时任务」)
+        "送原文件": "送原档", "原文件转成 md": "原档转成 md",   # 跟圖上、iOS 的简中同字
     },
     "Scribe2MD.zh-CN.md": {
         "的转文件内核": "的转换核心",   # 「核心」是產品裡的名稱,不是 kernel

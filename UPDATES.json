@@ -1,5 +1,13 @@
 [
  {
+  "source": "8beccb2",
+  "date": "2027-01-01",
+  "needs_human": false,
+  "zh-Hant": "- 只改說明文件:〈會議助手全套服務架構〉換了新的圖,左邊手機、右邊電腦,文字也改成「行動知識庫」「電腦知識庫」兩段。程式沒有變化\n- 不必做任何事",
+  "zh-Hans": "- 只改说明文档:〈会议助手全套服务架构〉换了新的图,左边手机、右边电脑,文字也改成「移动知识库」「电脑知识库」两段。程序没有变化\n- 不必做任何事",
+  "en": "- Docs only: How Notetaker Fits Together has a new diagram, phone on the left and computer on the right, and the text now has two matching sections, Mobile LLM Wiki and Desktop LLM Wiki. The program itself has not changed\n- Nothing to do"
+ },
+ {
   "source": "ba0496c",
   "date": "2027-01-01",
   "needs_human": false,
