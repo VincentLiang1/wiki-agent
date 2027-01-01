@@ -1,5 +1,13 @@
 [
  {
+  "source": "c8ab95b",
+  "date": "2027-01-02",
+  "needs_human": false,
+  "zh-Hant": "- 只改說明文件:手機 App 的模式名稱跟 App 一致,改成「行動知識庫」「電腦知識庫」。程式沒有變化\n- 不必做任何事",
+  "zh-Hans": "- 只改说明文档:手机 App 的模式名称跟 App 一致,改成「移动知识库」「电脑知识库」。程序没有变化\n- 不必做任何事",
+  "en": "- Docs only: the phone app's mode names now match the app: Mobile LLM Wiki and Desktop LLM Wiki. The program itself has not changed\n- Nothing to do"
+ },
+ {
   "source": "978d897",
   "date": "2027-01-02",
   "needs_human": false,

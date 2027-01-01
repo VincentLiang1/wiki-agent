@@ -40,11 +40,11 @@ AI 讀過很多網路上的公開資料,但**不知道你的事**:你們公司�
 
 ## 兩種建法:只用手機,或用電腦
 
-先在手機裝「會議助手」App(V2 起),再選誰來整理:
+先在手機裝「會議助手」App(V2 起),再選用哪一種:
 
-| | 只用手機(建議) | 用我的電腦 |
+| | 行動知識庫(建議) | 電腦知識庫 |
 | --- | --- | --- |
-| 誰來整理 | 手機 Claude,照你設的時間 | 你電腦上的 Wiki Agent,收到就整理 |
+| 誰來整理 | Claude,照你設的時間 | 你電腦上的 Wiki Agent,收到就整理 |
 | 要準備 | GitHub 帳號(免費)、Claude 付費帳號 | 一台常開的電腦、安裝 Wiki Agent、Claude 付費帳號 |
 | 知識庫放哪裡 | 你 GitHub 上的私人 repo | 你的電腦;也可以另外放上 GitHub |
 | 在手機上讀 | 可以 | 要先把知識庫放上 GitHub |
@@ -52,17 +52,17 @@ AI 讀過很多網路上的公開資料,但**不知道你的事**:你們公司�
 
 repo 就是 GitHub 上的一個資料夾,不用懂 Git,App 會幫你建好。Claude 付費帳號是 Pro 以上,兩種都要。
 
-### 只用手機
+### 行動知識庫:只用手機
 
-1. 在 App 按「建立我的 Wiki › 只用手機」,照畫面做 4 步:登入 GitHub、建 repo、在 Claude 建一個排程任務、試送一份範例
+1. 在 App 按「建立我的 LLM Wiki › 只用手機就好」,照畫面做 4 步:登入 GitHub、建 repo、在 Claude 建一個排程任務、試送一份範例
 2. 錄音,或匯入文件、照片;手機會先轉成文字,再按「送出」
 3. Claude 照排程收件,寫成筆記。急的話可以到 claude.ai 按「立即執行」
 4. 在 App 的「LLM Wiki」讀、搜尋,下載過的沒網路也能看
 
-### 用電腦:要裝 Wiki Agent
+### 電腦知識庫:要裝 Wiki Agent
 
 1. 在電腦上安裝 Wiki Agent,看〈[Mac 安裝說明](Mac-Install-Guide.zh-TW.md)〉或〈[Windows 安裝說明](Windows-Install-Guide.zh-TW.md)〉
-2. 在 App 按「建立我的 Wiki › 進階:用我的電腦整理」,選 Wiki Agent 收件的資料夾(預設 `_WikiBox`)
+2. 在 App 按「建立我的 LLM Wiki › 進階：用我的電腦」,選 Wiki Agent 收件的資料夾(預設 `_WikiBox`)
 3. 手機按「送出」,檔案經由雲端硬碟傳到電腦(iPhone 用 iCloud 雲碟、Android 用 Google 雲端硬碟)
 4. Wiki Agent 收到後,請 Claude 整理進知識庫;也可以設定每天寄一封摘要信
 
@@ -72,8 +72,8 @@ repo 就是 GitHub 上的一個資料夾,不用懂 Git,App 會幫你建好。Cla
 
 可以。筆記都是同一種文字檔,都在你手上;同一個知識庫可以一下由手機整理、一下由電腦整理:
 
-- **手機換到電腦**:用 `git clone` 把 App 建的 repo 抓到電腦(不要用 GitHub 網頁的「Download ZIP」:那樣沒有版本紀錄,接不回 GitHub),安裝 Wiki Agent 時選「已經有 LLM Wiki」,之後由電腦整理
-- **電腦換到手機**:把知識庫放上你自己的 GitHub 私人 repo(步驟在 [Windows](Windows-Install-Guide.zh-TW.md)／[Mac](Mac-Install-Guide.zh-TW.md) 安裝說明的〈改成手機也能整理〉),App 選「有，用我已經有的 repo」,之後由手機 Claude 整理
+- **行動知識庫換成電腦知識庫**:用 `git clone` 把 App 建的 repo 抓到電腦(不要用 GitHub 網頁的「Download ZIP」:那樣沒有版本紀錄,接不回 GitHub),安裝 Wiki Agent 時選「已經有 LLM Wiki」,之後由電腦整理
+- **電腦知識庫換成行動知識庫**:把知識庫放上你自己的 GitHub 私人 repo(步驟在 [Windows](Windows-Install-Guide.zh-TW.md)／[Mac](Mac-Install-Guide.zh-TW.md) 安裝說明的〈改成手機也能整理〉),App 選「有，用我已經有的 repo」,之後由 Claude 照排程整理
 - PDF、照片這些原件不在 GitHub 上,不會跟著走
 
 ## 知識庫長什麼樣子?

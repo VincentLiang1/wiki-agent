@@ -105,7 +105,7 @@ With Android: replace **iCloud Drive** below with **Google Drive** (top level of
 1. Open **iCloud Drive** in File Explorer and create a folder `_ScribeSync` (for voiceprints and, later, the name-correction table) at the top level. ⚠️ **Do not put it inside `_WikiBox`** (files there are sent into the knowledge base, and the voiceprints and real names would go with them)
 2. Right-click `_ScribeSync` → **Always keep on this device** (skip this if the option isn't there)
 3. On the PC, open **Notetaker Desktop** (on the desktop) → the **Audio→MD** tab → **People**. At the bottom of the middle column **Voiceprints**, under **Voiceprint sync folder**, click **Choose folder…** and pick the `_ScribeSync` folder. The screen and the folder picker say "a folder in OneDrive", but one in iCloud Drive works too; a folder inside (or containing) `_WikiBox` is refused
-4. On the iPhone, open the **Notetaker** app → `設定` (Settings) → under `聲紋與名單` (voiceprints and names), `聲紋同步資料夾` (voiceprint sync folder) → **iCloud Drive** → `_ScribeSync`. If Settings doesn't have this item, the app is still in "transcripts only" mode: go to `設定 › 模式` (Settings › Mode) and switch to `送進知識庫` ("send to knowledge base")
+4. On the iPhone, open the **Notetaker** app → `設定` (Settings) → under `聲紋與名單` (voiceprints and names), `聲紋同步資料夾` (voiceprint sync folder) → **iCloud Drive** → `_ScribeSync`. If Settings doesn't have this item, the app is still in `只要逐字稿` ("Transcripts only") mode: go to `設定 › 模式切換` (Settings › Switch Mode), choose `收進 LLM Wiki` ("Add to an LLM Wiki"), then `電腦知識庫` ("Desktop LLM Wiki")
 5. Tell wiki-agent where the folder is: the installer asks `[Voiceprint sync folder] Did you do step 7 …?` — answer **y** and accept or paste the folder. If wiki-agent is already installed, run Install.bat again, answer **n** to keeping the current settings, and fill in the questions again. Until the folder is in the settings, no name-correction table is produced
 
 Once set up, **Last sync** at the bottom of that column on the PC, and the area under `立即同步` ("sync now") on the phone, show when the other device last made a change.
@@ -125,7 +125,7 @@ Claude fixes the page and also records the correction in the knowledge base's na
 
 ## (Optional) Let your phone organize it too: put the wiki on GitHub
 
-From Notetaker app V2 on, Claude on phone can organize the same wiki on a schedule, so this computer doesn't have to stay on. To do that, put the wiki in a private GitHub repo of your own:
+From Notetaker app V2 on, you can switch to Mobile LLM Wiki: Claude organizes the same wiki on a schedule, so this computer doesn't have to stay on. To do that, put the wiki in a private GitHub repo of your own:
 
 ⚠️ PDFs, photos and recordings placed directly **inside** the wiki folder (`WIKI`) are uploaded too, **including ones you deleted earlier**. If you don't want that, don't start the steps below
 
